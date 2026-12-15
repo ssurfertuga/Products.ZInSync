@@ -1,0 +1,163 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<dtml-if choices>
+			<form action="<dtml-var here_url html_quote>/manage_compare" method="get" class="mb-3">
+				<div class="form-row align-items-end">
+					<div class="form-group col-md-3">
+						<label for="server">Compare with</label>
+						<select id="server" name="server" class="form-control">
+							<dtml-in choices mapping>
+								<option value="<dtml-var p_id html_quote>"<dtml-if p_chosen> selected</dtml-if>><dtml-var p_title html_quote></option>
+							</dtml-in>
+						</select>
+					</div>
+					<div class="form-group col-md-4">
+						<label for="path">Path below the base folder (empty: all)</label>
+						<input id="path" name="path" type="text" class="form-control" value="<dtml-var path html_quote>">
+					</div>
+					<div class="form-group col-md-2">
+						<label for="deep">Depth</label>
+						<select id="deep" name="deep" class="form-control">
+							<option value="1"<dtml-if deep> selected</dtml-if>>With subfolders</option>
+							<option value="0"<dtml-unless deep> selected</dtml-unless>>This folder only</option>
+						</select>
+					</div>
+					<div class="form-group col-md-2">
+						<label for="show">Show</label>
+						<select id="show" name="show" class="form-control">
+							<option value="differences"<dtml-unless show_all> selected</dtml-unless>>Differences</option>
+							<option value="all"<dtml-if show_all> selected</dtml-if>>Everything</option>
+						</select>
+					</div>
+					<div class="form-group col-md-1">
+						<input type="submit" class="btn btn-primary" value="Compare">
+					</div>
+				</div>
+			</form>
+			<p class="form-help">Comparing only reads. Nothing is changed on either server.</p>
+		<dtml-else>
+			<div class="alert alert-info">
+				There is no server to compare with yet. Add one in the <a href="<dtml-var here_url html_quote>/manage_servers">Servers</a> tab.
+			</div>
+		</dtml-if>
+		<dtml-if plain_http>
+			<div class="alert alert-warning">The connection to <dtml-var peer_title html_quote> is plain HTTP: others on the network can read what is sent.</div>
+		</dtml-if>
+		<dtml-if compared>
+			<nav aria-label="Path">
+				<ol class="breadcrumb">
+					<dtml-in crumbs mapping>
+						<li class="breadcrumb-item"><a href="<dtml-var b_link html_quote>"><dtml-var b_label html_quote></a></li>
+					</dtml-in>
+				</ol>
+			</nav>
+			<p>
+				<dtml-in counts mapping>
+					<span class="badge <dtml-var c_badge html_quote>" title="<dtml-var c_help html_quote>"><dtml-var c_label html_quote>: <dtml-var c_number html_quote></span>
+				</dtml-in>
+				<small class="text-muted">compared with <dtml-var peer_title html_quote> in <dtml-var seconds html_quote> seconds</small>
+			</p>
+			<dtml-if all_same>
+				<div class="alert alert-success" role="status">No differences.</div>
+			</dtml-if>
+			<dtml-if rows>
+				<dtml-if can_select>
+					<form action="<dtml-var here_url html_quote>/manage_prepare" method="post" id="zinsync_select">
+						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+						<input type="hidden" name="server" value="<dtml-var server html_quote>">
+					</form>
+				</dtml-if>
+				<table class="table table-sm table-hover">
+					<thead>
+						<tr>
+							<dtml-if can_select>
+								<th scope="col"><input type="checkbox" id="zinsync_all" aria-label="Select all"></th>
+							</dtml-if>
+							<th scope="col">Object</th>
+							<th scope="col">Type</th>
+							<th scope="col">Status</th>
+							<th scope="col">Modified here</th>
+							<th scope="col">Modified there</th>
+							<th scope="col">Details</th>
+						</tr>
+					</thead>
+					<tbody>
+						<dtml-in rows mapping>
+							<tr>
+								<dtml-if can_select>
+									<td>
+										<dtml-if r_select>
+											<input type="checkbox" form="zinsync_select" name="paths:list" value="<dtml-var r_key html_quote>" aria-label="Select <dtml-var r_path html_quote>">
+										</dtml-if>
+									</td>
+								</dtml-if>
+								<td>
+									<dtml-if r_open>
+										<a href="<dtml-var r_open html_quote>"><dtml-var r_path html_quote></a>
+									<dtml-else>
+										<dtml-var r_path html_quote>
+									</dtml-if>
+									<dtml-if r_inside>
+										<small class="text-muted">and <dtml-var r_inside html_quote> inside it</small>
+									</dtml-if>
+								</td>
+								<td><dtml-var r_type html_quote></td>
+								<td>
+									<span class="badge <dtml-var r_badge html_quote>" title="<dtml-var r_help html_quote>"><dtml-var r_status html_quote></span>
+									<small><dtml-var r_note html_quote></small>
+								</td>
+								<td><dtml-var r_here html_quote></td>
+								<td><dtml-var r_there html_quote></td>
+								<td>
+									<dtml-if r_detail>
+										<a href="<dtml-var r_detail html_quote>" aria-label="Differences of <dtml-var r_path html_quote>">Differences</a>
+									</dtml-if>
+								</td>
+							</tr>
+						</dtml-in>
+					</tbody>
+				</table>
+				<dtml-if can_select>
+					<div class="form-row align-items-end mb-3">
+						<div class="form-group col-md-5">
+							<label for="mode">For selected folders</label>
+							<select id="mode" name="mode" form="zinsync_select" class="form-control">
+								<option value="update">Copy the folder and everything in it, keep what exists only at the destination</option>
+								<option value="replace">Make it equal: also delete what exists only at the destination</option>
+								<option value="self">Copy only the folder itself, not what is in it</option>
+							</select>
+						</div>
+						<div class="form-group col-md-7">
+							<button type="submit" form="zinsync_select" name="direction" value="push" class="btn btn-primary">Copy to <dtml-var peer_title html_quote>&#8230;</button>
+							<button type="submit" form="zinsync_select" name="direction" value="pull" class="btn btn-primary">Copy to this server&#8230;</button>
+						</div>
+					</div>
+					<p class="form-help">You see a preview first. Nothing is changed until you confirm it.</p>
+					<dtml-comment>The box in the table head ticks all others.</dtml-comment>
+					<script>
+						document.getElementById("zinsync_all").addEventListener("change", function () {
+							for (const box of document.querySelectorAll("input[name='paths:list']")) {
+								box.checked = this.checked;
+							}
+						});
+					</script>
+				</dtml-if>
+				<dtml-if hidden_rows>
+					<p class="alert alert-info"><dtml-var hidden_rows html_quote> more rows are not shown: open a folder to see less at once.</p>
+				</dtml-if>
+			</dtml-if>
+		</dtml-if>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

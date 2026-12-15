@@ -1,0 +1,84 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<p><a href="<dtml-var back html_quote>">Back to the comparison</a></p>
+		<h3><dtml-if path><dtml-var path html_quote><dtml-else>Base folder</dtml-if></h3>
+		<p class="text-muted">
+			Here<dtml-if here_date>, modified <dtml-var here_date html_quote></dtml-if>
+			&#8212; <dtml-var peer_title html_quote><dtml-if there_date>, modified <dtml-var there_date html_quote></dtml-if>
+		</p>
+		<dtml-in problems>
+			<div class="alert alert-info"><dtml-var sequence-item html_quote></div>
+		</dtml-in>
+		<dtml-in rows mapping>
+			<h4><dtml-var d_label html_quote></h4>
+			<dtml-if d_note>
+				<p><dtml-var d_note html_quote></p>
+			</dtml-if>
+			<dtml-if d_lines>
+				<p class="form-help">Lines marked + are only here, lines marked &#8722; are only on <dtml-var peer_title html_quote>.</p>
+				<div class="border mb-4" style="overflow-x:auto">
+					<dtml-comment>One line of text per row; the sign says which side has it, the colour repeats it.</dtml-comment>
+					<table class="table table-sm table-borderless mb-0" style="font-family:monospace;white-space:pre">
+						<tbody>
+							<dtml-in d_lines mapping>
+								<tr<dtml-if "l_kind == 'here'"> class="table-success"<dtml-elif "l_kind == 'there'"> class="table-danger"<dtml-elif "l_kind == 'place'"> class="table-secondary"</dtml-if>><td class="py-0" style="width:1.5rem"><dtml-if "l_kind == 'here'">+<dtml-elif "l_kind == 'there'">&#8722;</dtml-if></td><td class="py-0"><dtml-var l_text html_quote></td></tr>
+							</dtml-in>
+						</tbody>
+					</table>
+				</div>
+			<dtml-elif "d_here or d_there">
+				<table class="table table-sm">
+					<tbody>
+						<tr>
+							<th scope="row" class="w-25">Here</th>
+							<td style="white-space:pre-wrap"><dtml-var d_here html_quote></td>
+						</tr>
+						<tr>
+							<th scope="row"><dtml-var peer_title html_quote></th>
+							<td style="white-space:pre-wrap"><dtml-var d_there html_quote></td>
+						</tr>
+					</tbody>
+				</table>
+			</dtml-if>
+		</dtml-in>
+		<dtml-if found>
+			<dtml-unless rows>
+				<div class="alert alert-success" role="status">The content is the same.</div>
+			</dtml-unless>
+		</dtml-if>
+		<dtml-if role_rows>
+			<h4>Local roles</h4>
+			<p class="form-help">Local roles name users of one server. They are shown, but don't count as a difference.</p>
+			<table class="table table-sm">
+				<thead>
+					<tr>
+						<th scope="col">User</th>
+						<th scope="col">Here</th>
+						<th scope="col"><dtml-var peer_title html_quote></th>
+					</tr>
+				</thead>
+				<tbody>
+					<dtml-in role_rows mapping>
+						<tr>
+							<td><dtml-var o_user html_quote></td>
+							<td><dtml-var o_here html_quote></td>
+							<td><dtml-var o_there html_quote></td>
+						</tr>
+					</dtml-in>
+				</tbody>
+			</table>
+		</dtml-if>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

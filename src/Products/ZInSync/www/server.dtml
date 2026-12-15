@@ -1,0 +1,150 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<p><a href="<dtml-var here_url html_quote>/manage_servers">All servers</a></p>
+		<dtml-in peer mapping>
+			<h3><dtml-var p_title html_quote></h3>
+			<dtml-if p_plain>
+				<div class="alert alert-warning">The connection to this server is plain HTTP: others on the network can read what is sent.</div>
+			</dtml-if>
+			<dtml-if code>
+				<div class="card mb-4">
+					<div class="card-body">
+						<h4 class="card-title">Pairing code</h4>
+						<p><code style="user-select:all;overflow-wrap:anywhere"><dtml-var code html_quote></code></p>
+						<p class="mb-0">
+							Copy it now: it is not shown again. Whoever has it can act as one of the two servers, so send it only through a safe channel.
+							On the other server, open its ZInSync object, tab Servers, and enter it there with this address:
+							<code><dtml-var here_url html_quote></code>
+						</p>
+					</div>
+				</div>
+			<dtml-elif p_waiting>
+				<div class="alert alert-info">A new pairing code was made and is not in use yet: enter it on the other server, then test the connection.</div>
+			</dtml-if>
+			<dtml-if tested>
+				<table class="table table-sm">
+					<thead>
+						<tr>
+							<th scope="col">Version</th>
+							<th scope="col">Here</th>
+							<th scope="col">There</th>
+						</tr>
+					</thead>
+					<tbody>
+						<dtml-in tested mapping>
+							<tr>
+								<td><dtml-var t_label html_quote></td>
+								<td><dtml-var t_here html_quote></td>
+								<td><dtml-var t_there html_quote></td>
+							</tr>
+						</dtml-in>
+					</tbody>
+				</table>
+			</dtml-if>
+			<form action="<dtml-var here_url html_quote>/manage_testServer" method="post" class="mb-4">
+				<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+				<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+				<input class="btn btn-secondary" type="submit" value="Test connection">
+			</form>
+			<form action="<dtml-var here_url html_quote>/manage_editServer" method="post">
+				<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+				<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+				<div class="form-group row">
+					<label for="title" class="form-label col-sm-3 col-md-2">Name</label>
+					<div class="col-sm-9 col-md-10">
+						<input id="title" class="form-control" type="text" name="title" value="<dtml-var p_title html_quote>" required>
+					</div>
+				</div>
+				<div class="form-group row">
+					<label for="address" class="form-label col-sm-3 col-md-2">Address of its ZInSync object</label>
+					<div class="col-sm-9 col-md-10">
+						<input id="address" class="form-control" type="text" name="address" value="<dtml-var p_address html_quote>">
+						<label class="mt-2"><input type="checkbox" name="allow_http" value="1"<dtml-if p_allow_http> checked</dtml-if>> Allow plain HTTP (others on the network can read what is sent)</label>
+					</div>
+				</div>
+				<div class="form-group row">
+					<div class="form-label col-sm-3 col-md-2">Use</div>
+					<div class="col-sm-9 col-md-10">
+						<label><input type="checkbox" name="enabled" value="1"<dtml-if p_enabled> checked</dtml-if>> Switched on (off: nothing is sent to it and nothing accepted from it)</label>
+					</div>
+				</div>
+				<div class="form-group row">
+					<div class="form-label col-sm-3 col-md-2">What it may do here</div>
+					<div class="col-sm-9 col-md-10">
+						<label><input type="checkbox" name="may_read" value="1"<dtml-if p_may_read> checked</dtml-if>> Read: compare its objects with the ones here, and see their content</label><br>
+						<label><input type="checkbox" name="may_copy" value="1"<dtml-if p_may_copy> checked</dtml-if>> Copy objects from here, with everything in them (also values that Compare hides, such as passwords in properties)</label><br>
+						<label><input type="checkbox" name="may_write" value="1"<dtml-if p_may_write> checked</dtml-if>> Change: add and update objects here (scripts and templates too, so only for a server you trust)</label><br>
+						<label><input type="checkbox" name="may_delete" value="1"<dtml-if p_may_delete> checked</dtml-if>> Delete objects here, or replace them by another type</label><br>
+						<label><input type="checkbox" name="needs_approval" value="1"<dtml-if p_approval> checked</dtml-if>> Its changes wait in the Approval tab until someone here approves them</label>
+					</div>
+				</div>
+				<div class="form-group row">
+					<label for="write_paths" class="form-label col-sm-3 col-md-2">Where it may change</label>
+					<div class="col-sm-9 col-md-10">
+						<textarea id="write_paths" class="form-control" name="write_paths" rows="3"><dtml-var p_paths html_quote></textarea>
+						<small class="form-text text-muted">Paths below the base folder, one per line. Empty: everywhere in the base folder.</small>
+					</div>
+				</div>
+				<div class="form-group row">
+					<div class="form-label col-sm-3 col-md-2">Types it may change</div>
+					<div class="col-sm-9 col-md-10">
+						<label><input type="checkbox" name="limit_types" value="1"<dtml-if p_limited> checked</dtml-if>> Only the types ticked below (off: every type)</label><br>
+						<dtml-in p_types mapping>
+							<label class="mr-3"><input type="checkbox" name="types:list" value="<dtml-var y_class html_quote>"<dtml-if y_chosen> checked</dtml-if>> <dtml-var y_title html_quote></label>
+						</dtml-in>
+						<small class="form-text text-muted">Counts for adding, updating and deleting. To copy new folders, tick Folder too.</small>
+					</div>
+				</div>
+				<div class="form-group row">
+					<label for="user" class="form-label col-sm-3 col-md-2">Account its requests use here</label>
+					<div class="col-sm-9 col-md-10">
+						<input id="user" class="form-control" type="text" name="user" value="<dtml-var p_user html_quote>" autocomplete="off">
+						<small class="form-text text-muted">A Zope user of this server. The other server sees and changes what this user may, and nothing more. Yours is <dtml-var me html_quote>.</small>
+					</div>
+				</div>
+				<div class="zmi-controls">
+					<input class="btn btn-primary" type="submit" value="Save">
+				</div>
+			</form>
+			<h4 class="mt-4">Replace the pairing code</h4>
+			<div class="row">
+				<div class="col-md-6">
+					<p>Make a new code here and enter it on the other server. Both work until the change is complete.</p>
+					<form action="<dtml-var here_url html_quote>/manage_newCode" method="post">
+						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+						<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+						<input class="btn btn-secondary" type="submit" value="Make a new code">
+					</form>
+				</div>
+				<div class="col-md-6">
+					<form action="<dtml-var here_url html_quote>/manage_enterCode" method="post">
+						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+						<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+						<label for="new_code">Or enter the code made on the other server</label>
+						<input id="new_code" class="form-control mb-2" type="password" name="pairing_code" value="" autocomplete="off">
+						<input class="btn btn-secondary" type="submit" value="Use this code">
+					</form>
+				</div>
+			</div>
+			<h4 class="mt-4">Remove this server</h4>
+			<form action="<dtml-var here_url html_quote>/manage_deleteServer" method="post">
+				<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+				<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+				<label><input type="checkbox" name="confirm" value="1"> Remove it with its key</label>
+				<input class="btn btn-danger btn-sm" type="submit" value="Remove">
+			</form>
+		</dtml-in>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

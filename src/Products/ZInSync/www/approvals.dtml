@@ -1,0 +1,40 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<dtml-if waiting>
+			<table class="table table-sm table-hover">
+				<thead>
+					<tr>
+						<th scope="col">Waiting since</th>
+						<th scope="col">From</th>
+						<th scope="col">What it would do here</th>
+						<th scope="col">Decide</th>
+					</tr>
+				</thead>
+				<tbody>
+					<dtml-in waiting mapping>
+						<tr>
+							<td><dtml-var w_when html_quote></td>
+							<td><dtml-var w_from html_quote></td>
+							<td><dtml-var w_what html_quote></td>
+							<td><a class="btn btn-sm btn-outline-primary" href="<dtml-var w_link html_quote>">Look at it&#8230;</a></td>
+						</tr>
+					</dtml-in>
+				</tbody>
+			</table>
+		<dtml-else>
+			<p>Nothing is waiting. Transfers of a server wait here if its page in the Servers tab says so.</p>
+		</dtml-if>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

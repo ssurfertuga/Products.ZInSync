@@ -1,0 +1,155 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<dtml-unless job>
+			<p><a href="<dtml-var here_url html_quote>/manage_compare">Back to Compare</a></p>
+		</dtml-unless>
+		<dtml-in job mapping>
+			<dtml-if j_preview>
+				<h3>Preview: from <dtml-var j_from html_quote> to <dtml-var j_where html_quote></h3>
+				<dtml-if j_any>
+					<p><strong><dtml-var j_summary html_quote></strong> on <dtml-var j_where html_quote>. Nothing has been changed yet.</p>
+				<dtml-else>
+					<div class="alert alert-info">There is nothing to change on <dtml-var j_where html_quote>.</div>
+				</dtml-if>
+			<dtml-else>
+				<h3>From <dtml-var j_from html_quote> to <dtml-var j_where html_quote></h3>
+			</dtml-if>
+			<dtml-if j_done>
+				<div class="alert alert-success" role="status">Done: <dtml-var j_summary html_quote> on <dtml-var j_where html_quote>.</div>
+				<p>
+					<a href="<dtml-var j_entry html_quote>">Entry in the history</a>
+				</p>
+			</dtml-if>
+			<dtml-if j_failed>
+				<div class="alert alert-danger" role="alert">Nothing was changed. <dtml-var j_message html_quote></div>
+			</dtml-if>
+			<dtml-if j_unsure>
+				<div class="alert alert-warning" role="alert">
+					The connection was lost while <dtml-var j_where html_quote> was making the changes (<dtml-var j_message html_quote>).
+					They are made completely or not at all. Ask it what happened:
+				</div>
+				<form action="<dtml-var here_url html_quote>/manage_runTransfer" method="post">
+					<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+					<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+					<input class="btn btn-primary" type="submit" value="Ask again">
+				</form>
+			</dtml-if>
+			<dtml-if j_waiting>
+				<div class="alert alert-info" role="status">
+					Sent. <dtml-var j_where html_quote> makes the changes when someone approves them there, in the Approval tab of its ZInSync object. Until then nothing is changed.
+					You can leave this page and find it again in the History tab.
+				</div>
+				<form action="<dtml-var here_url html_quote>/manage_runTransfer" method="post" class="d-inline">
+					<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+					<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+					<input class="btn btn-primary" type="submit" value="Ask for the decision">
+				</form>
+				<form action="<dtml-var here_url html_quote>/manage_cancelTransfer" method="post" class="d-inline">
+					<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+					<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+					<input class="btn btn-secondary" type="submit" value="Withdraw">
+				</form>
+			</dtml-if>
+			<dtml-if j_running>
+				<p role="status"><dtml-var j_stage html_quote>&#8230; <dtml-var j_percent html_quote>%</p>
+				<progress class="w-100" max="100" value="<dtml-var j_percent html_quote>" aria-label="Progress"><dtml-var j_percent html_quote>%</progress>
+				<form action="<dtml-var here_url html_quote>/manage_runTransfer" method="post" id="zinsync_go" class="d-inline">
+					<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+					<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+					<input class="btn btn-primary" type="submit" value="Continue">
+				</form>
+				<form action="<dtml-var here_url html_quote>/manage_cancelTransfer" method="post" class="d-inline">
+					<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+					<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+					<input class="btn btn-secondary" type="submit" value="Cancel">
+				</form>
+				<dtml-unless page_error>
+					<dtml-comment>Goes on by itself; after an error the button does it.</dtml-comment>
+					<script>
+						window.setTimeout(function () {
+							document.getElementById("zinsync_go").submit();
+						}, 300);
+					</script>
+				</dtml-unless>
+			</dtml-if>
+			<dtml-if j_skipped>
+				<h4>Not copied</h4>
+				<ul>
+					<dtml-in j_skipped mapping>
+						<li><strong><dtml-var s_path html_quote></strong>: <dtml-var s_note html_quote></li>
+					</dtml-in>
+				</ul>
+			</dtml-if>
+			<dtml-if j_any>
+				<table class="table table-sm">
+					<thead>
+						<tr>
+							<th scope="col">What happens</th>
+							<th scope="col">Object</th>
+							<th scope="col">Type</th>
+						</tr>
+					</thead>
+					<tbody>
+						<dtml-in j_rows mapping>
+							<tr>
+								<td>
+									<span class="badge <dtml-var a_badge html_quote>"><dtml-var a_word html_quote></span>
+									<dtml-if a_conflict>
+										<span class="badge badge-warning">also changed at the destination</span>
+									</dtml-if>
+								</td>
+								<td>
+									<dtml-var a_path html_quote>
+									<dtml-if a_inside>
+										<small class="text-muted">with <dtml-var a_inside html_quote> objects inside it</small>
+									</dtml-if>
+								</td>
+								<td><dtml-var a_type html_quote></td>
+							</tr>
+						</dtml-in>
+					</tbody>
+				</table>
+				<dtml-if j_more>
+					<p class="alert alert-info">And <dtml-var j_more html_quote> more.</p>
+				</dtml-if>
+			</dtml-if>
+			<dtml-if j_preview>
+				<dtml-if j_any>
+					<form action="<dtml-var here_url html_quote>/manage_runTransfer" method="post">
+						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+						<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+						<dtml-if j_need_delete>
+							<p><label><input type="checkbox" name="confirm_delete" value="1" required> Yes, delete the objects listed above on <dtml-var j_where html_quote></label></p>
+						</dtml-if>
+						<dtml-if j_need_conflict>
+							<p><label><input type="checkbox" name="confirm_conflict" value="1" required> Yes, overwrite the changes made on <dtml-var j_where html_quote></label></p>
+						</dtml-if>
+						<dtml-if j_approval>
+							<div class="alert alert-info">The changes wait on <dtml-var j_where html_quote> until someone approves them there.</div>
+						</dtml-if>
+						<p class="form-help">What is replaced or deleted is kept as a backup on <dtml-var j_where html_quote>, and can be restored there in the History tab.</p>
+						<input class="btn btn-primary" type="submit" value="Make these changes on <dtml-var j_where html_quote>">
+					</form>
+				</dtml-if>
+				<form action="<dtml-var here_url html_quote>/manage_cancelTransfer" method="post" class="mt-2">
+					<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+					<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
+					<input class="btn btn-secondary" type="submit" value="Cancel">
+				</form>
+			</dtml-if>
+			<p class="mt-3"><a href="<dtml-var j_back html_quote>">Compare again</a></p>
+		</dtml-in>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

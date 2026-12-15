@@ -1,0 +1,177 @@
+"""The meaningful content of an object as plain values, and fingerprints of it (DESIGN.md, section 3).
+
+Plain values are None, bool, int, float, str, bytes, Digest, and lists and dicts (str keys) of them.
+"""
+
+import hashlib
+import struct
+from datetime import date
+from datetime import datetime
+from datetime import time as day_time
+
+from Acquisition import aq_base
+from DateTime import DateTime
+from persistent import Persistent
+from ZODB.blob import Blob
+
+ENCODING_VERSION = 1           # changes whenever the same content would give another fingerprint
+MAX_NODES = 20000              # values read from one object before it is called not comparable
+MAX_DEPTH = 60
+CHUNK = 64 * 1024
+
+
+class CannotCompare(Exception):
+	"""The object holds something that can't be turned into plain values."""
+
+
+class Digest:
+	"""Stands for bytes too large to carry around: their length and SHA-256."""
+
+	def __init__(self, size, sha256):
+		self.size = size
+		self.sha256 = sha256
+
+	def __eq__(self, other):
+		return isinstance(other, Digest) and (self.size, self.sha256) == (other.size, other.sha256)
+
+	__hash__ = None
+
+	@classmethod
+	def of_chunks(cls, chunks):
+		total = 0
+		sha = hashlib.sha256()
+		for chunk in chunks:
+			total += len(chunk)
+			sha.update(chunk)
+		return cls(total, sha.hexdigest())
+
+
+def digest_bytes(data):
+	return Digest.of_chunks([data])
+
+
+def digest_stream(stream):
+	return Digest.of_chunks(iter(lambda: stream.read(CHUNK), b""))
+
+
+def _feed(sha, tag, data=b""):
+	sha.update(tag + struct.pack(">Q", len(data)) + data)
+
+
+def feed(sha, value):
+	"""Add a plain value to a hash. Every value carries its type and length, so different values can't look alike."""
+	if value is None:
+		_feed(sha, b"N")
+	elif isinstance(value, bool):
+		_feed(sha, b"B", b"1" if value else b"0")
+	elif isinstance(value, int):
+		_feed(sha, b"I", str(value).encode())
+	elif isinstance(value, float):
+		_feed(sha, b"F", repr(value).encode())
+	elif isinstance(value, str):
+		_feed(sha, b"S", value.encode("utf-8", "surrogatepass"))
+	elif isinstance(value, bytes):
+		_feed(sha, b"Y", value)
+	elif isinstance(value, Digest):
+		_feed(sha, b"H", f"{value.size}:{value.sha256}".encode())
+	elif isinstance(value, (list, tuple)):
+		sha.update(b"L" + struct.pack(">Q", len(value)))
+		for item in value:
+			feed(sha, item)
+	elif isinstance(value, dict):
+		sha.update(b"D" + struct.pack(">Q", len(value)))
+		for key in sorted(value):
+			feed(sha, key)
+			feed(sha, value[key])
+	else:
+		raise CannotCompare(f"not a plain value: {type(value).__name__}")
+
+
+def fingerprint(value):
+	sha = hashlib.sha256(b"ZInSync%d" % ENCODING_VERSION)
+	feed(sha, value)
+	return sha.hexdigest()
+
+
+def class_name(obj):
+	cls = type(aq_base(obj))
+	return f"{cls.__module__}.{cls.__qualname__}"
+
+
+SKIP_ATTRIBUTES = ("__parent__", "aq_parent", "aq_inner", "_p_jar", "_p_oid")
+
+
+def clean_state(state):
+	"""State without volatile attributes and links to the parent."""
+	return {k: v for k, v in state.items() if not str(k).startswith("_v_") and k not in SKIP_ATTRIBUTES}
+
+
+class _Reader:
+	def __init__(self):
+		self.seen = {}
+		self.nodes = 0
+
+	def read(self, value, depth=0):
+		self.nodes += 1
+		if self.nodes > MAX_NODES or depth > MAX_DEPTH:
+			raise CannotCompare("too large or too deeply nested")
+		if value is None or isinstance(value, (bool, int, float, str, Digest)):
+			# int and str subclasses count as their plain value
+			for plain_type in (bool, int, float, str):
+				if isinstance(value, plain_type):
+					return plain_type(value)
+			return value
+		if isinstance(value, (bytes, bytearray)):
+			value = bytes(value)
+			return value if len(value) <= CHUNK else digest_bytes(value)
+		if isinstance(value, DateTime):
+			return ["DateTime", value.micros(), value.timezone() or ""]
+		if isinstance(value, (datetime, date, day_time)):
+			return [type(value).__name__, value.isoformat()]
+		if isinstance(value, (list, tuple)):
+			return [self.read(item, depth + 1) for item in value]
+		if isinstance(value, (set, frozenset)):
+			items = [self.read(item, depth + 1) for item in value]
+			return ["set", sorted(items, key=fingerprint)]
+		if isinstance(value, type) or callable(value) and hasattr(value, "__qualname__"):
+			return ["name", f"{value.__module__}.{value.__qualname__}"]
+		return self.read_object(aq_base(value), depth)
+
+	def read_mapping(self, items, depth):
+		pairs = [[self.read(k, depth + 1), self.read(v, depth + 1)] for k, v in items]
+		return ["mapping", sorted(pairs, key=lambda pair: fingerprint(pair[0]))]
+
+	def read_object(self, value, depth):
+		if isinstance(value, dict):
+			return self.read_mapping(value.items(), depth)
+		key = value._p_oid if isinstance(value, Persistent) and value._p_oid else id(value)
+		if key in self.seen:
+			return ["again", self.seen[key][0]]
+		self.seen[key] = (len(self.seen), value)        # keeps value alive, so its id() stays unique
+		if isinstance(value, Blob):
+			with value.open("r") as stream:
+				return digest_stream(stream)
+		name = class_name(value)
+		if name.startswith("BTrees."):
+			if hasattr(value, "items"):
+				return [name, self.read_mapping(value.items(), depth)]
+			return [name, [self.read(item, depth + 1) for item in value]]
+		if isinstance(value, Persistent):
+			state = value.__getstate__()
+		else:
+			state = getattr(value, "__dict__", None)
+			if state is None:
+				raise CannotCompare(f"holds a {name}")
+		if isinstance(state, dict):
+			state = self.read_mapping(clean_state(state).items(), depth)
+		else:
+			state = self.read(state, depth + 1)
+		return [name, state]
+
+
+def plain(value):
+	"""Any value found in an object as a plain value. CannotCompare if that isn't possible."""
+	try:
+		return _Reader().read(value)
+	except RecursionError:
+		raise CannotCompare("too deeply nested") from None

@@ -1,0 +1,87 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<form action="<dtml-var here_url html_quote>/manage_editSettings" method="post">
+			<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+			<div class="form-group row">
+				<label for="title" class="form-label col-sm-3 col-md-2">Title</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="title" class="form-control" type="text" name="title" value="<dtml-var s_title html_quote>">
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="base_path" class="form-label col-sm-3 col-md-2">Base folder</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="base_path" class="form-control" type="text" name="base_path" value="<dtml-var s_base html_quote>">
+					<small class="form-text text-muted">
+						Path below <code><dtml-var container html_quote></code>; empty means that folder itself.
+						Nothing outside it can be read. Both servers compare from their own base folder, so the folders above it may differ.
+					</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="timeout" class="form-label col-sm-3 col-md-2">Waiting time</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="timeout" class="form-control" type="number" name="timeout" min="5" max="600" value="<dtml-var s_timeout html_quote>">
+					<small class="form-text text-muted">Seconds to wait for each answer of another server.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="max_objects" class="form-label col-sm-3 col-md-2">Largest comparison</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="max_objects" class="form-control" type="number" name="max_objects" min="1" max="1000000" value="<dtml-var s_max html_quote>">
+					<small class="form-text text-muted">A comparison of more objects than this stops with a message.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="max_transfer_mb" class="form-label col-sm-3 col-md-2">Largest transfer (MB)</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="max_transfer_mb" class="form-control" type="number" name="max_transfer_mb" min="1" max="10000" value="<dtml-var s_transfer html_quote>">
+					<small class="form-text text-muted">For what is sent and what is accepted.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="part_kb" class="form-label col-sm-3 col-md-2">Part size (KB)</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="part_kb" class="form-control" type="number" name="part_kb" min="16" max="4096" value="<dtml-var s_part html_quote>">
+					<small class="form-text text-muted">Transfers are sent in parts. Lower this if a server in between refuses large requests.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="backup_count" class="form-label col-sm-3 col-md-2">Backups per server</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="backup_count" class="form-control" type="number" name="backup_count" min="1" max="1000" value="<dtml-var s_count html_quote>">
+					<small class="form-text text-muted">Older ones are deleted. The latest is always kept.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="backup_mb" class="form-label col-sm-3 col-md-2">Space for backups (MB)</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="backup_mb" class="form-control" type="number" name="backup_mb" min="1" max="100000" value="<dtml-var s_backup html_quote>">
+					<small class="form-text text-muted">For all servers together.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<div class="form-label col-sm-3 col-md-2">Connections</div>
+				<div class="col-sm-9 col-md-10">
+					<label><input type="checkbox" name="connections" value="1"<dtml-if s_connections> checked</dtml-if>> Also compare and copy database connections and mail hosts</label>
+					<small class="form-text text-muted">Off by default: they usually differ between servers and contain passwords, which a copy carries along. Both servers must allow it.</small>
+				</div>
+			</div>
+			<div class="zmi-controls">
+				<input class="btn btn-primary" type="submit" value="Save">
+			</div>
+		</form>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

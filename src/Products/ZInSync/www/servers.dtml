@@ -1,0 +1,101 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<p>
+			Address of this object, to enter on other servers:
+			<code><dtml-var here_url html_quote></code><br>
+			<small class="text-muted">If you opened the ZMI through another address than the other server will use, enter the one it can reach.</small>
+		</p>
+		<dtml-if peers>
+			<table class="table table-sm">
+				<thead>
+					<tr>
+						<th scope="col">Server</th>
+						<th scope="col">Address</th>
+						<th scope="col">State</th>
+						<th scope="col">What it may do here</th>
+						<th scope="col">Last successful test</th>
+					</tr>
+				</thead>
+				<tbody>
+					<dtml-in peers mapping>
+						<tr>
+							<td><a href="<dtml-var p_link html_quote>"><dtml-var p_title html_quote></a></td>
+							<td>
+								<dtml-if p_address>
+									<dtml-var p_address html_quote>
+								<dtml-else>
+									<span class="text-muted">none: only it can ask this server</span>
+								</dtml-if>
+								<dtml-if p_plain>
+									<span class="badge badge-warning">plain HTTP</span>
+								</dtml-if>
+							</td>
+							<td><dtml-if p_enabled>On<dtml-else>Off</dtml-if></td>
+							<td><dtml-if p_rights><dtml-var p_rights html_quote> (as <dtml-var p_user html_quote>)<dtml-else>Nothing</dtml-if></td>
+							<td><dtml-var p_seen html_quote></td>
+						</tr>
+					</dtml-in>
+				</tbody>
+			</table>
+		</dtml-if>
+		<h4>Add a server</h4>
+		<p class="form-help">
+			On the first server leave the pairing code empty: one is made and shown once. On the second server enter that code.
+		</p>
+		<form action="<dtml-var here_url html_quote>/manage_addServer" method="post">
+			<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+			<div class="form-group row">
+				<label for="title" class="form-label col-sm-3 col-md-2">Name</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="title" class="form-control" type="text" name="title" value="<dtml-var f_title html_quote>" required>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="address" class="form-label col-sm-3 col-md-2">Address of its ZInSync object</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="address" class="form-control" type="text" name="address" value="<dtml-var f_address html_quote>" placeholder="https://example.org/folder/zinsync">
+					<small class="form-text text-muted">Leave empty when this server can't reach the other one. Then only the other one can compare.</small>
+				</div>
+			</div>
+			<div class="form-group row">
+				<div class="col-sm-9 col-md-10 offset-sm-3 offset-md-2">
+					<label><input type="checkbox" name="allow_http" value="1"<dtml-if f_http> checked</dtml-if>> Allow plain HTTP (others on the network can read what is sent)</label>
+				</div>
+			</div>
+			<div class="form-group row">
+				<label for="pairing_code" class="form-label col-sm-3 col-md-2">Pairing code</label>
+				<div class="col-sm-9 col-md-10">
+					<input id="pairing_code" class="form-control" type="password" name="pairing_code" value="" autocomplete="off">
+					<small class="form-text text-muted">Made on the other server. Leave empty to make one here.</small>
+				</div>
+			</div>
+			<div class="zmi-controls">
+				<input class="btn btn-primary" type="submit" value="Add server">
+			</div>
+		</form>
+		<details class="mt-4">
+			<summary>This object is an imported copy</summary>
+			<p class="mt-2">
+				An exported ZInSync object contains its keys, so treat such a file like a password. An imported copy has the same identity
+				as the original: give it a new one. This removes its servers and keys.
+			</p>
+			<form action="<dtml-var here_url html_quote>/manage_newIdentity" method="post">
+				<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+				<label><input type="checkbox" name="confirm" value="1"> Remove all servers and keys from this object</label>
+				<input class="btn btn-danger btn-sm" type="submit" value="New identity">
+			</form>
+		</details>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>
