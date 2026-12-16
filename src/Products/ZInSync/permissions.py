@@ -10,6 +10,7 @@ COMPARE = "ZInSync: Compare"
 TRANSFER = "ZInSync: Transfer"
 MANAGE_PEERS = "ZInSync: Manage peers"
 APPROVE = "ZInSync: Approve"
+MANAGE_HANDLERS = "ZInSync: Manage handlers"
 
-for _name in (ADD, COMPARE, TRANSFER, MANAGE_PEERS, APPROVE):
+for _name in (ADD, COMPARE, TRANSFER, MANAGE_PEERS, APPROVE, MANAGE_HANDLERS):
 	addPermission(_name, ("Manager",))

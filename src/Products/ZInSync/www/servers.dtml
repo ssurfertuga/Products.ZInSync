@@ -50,7 +50,8 @@
 		</dtml-if>
 		<h4>Add a server</h4>
 		<p class="form-help">
-			On the first server leave the pairing code empty: one is made and shown once. On the second server enter that code.
+			Two servers need only one pairing code, for both directions. Add the other server here and leave the code empty: one is made and shown once.
+			Then add this server on the other one, and enter that same code there.
 		</p>
 		<form action="<dtml-var here_url html_quote>/manage_addServer" method="post">
 			<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">

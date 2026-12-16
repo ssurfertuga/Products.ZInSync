@@ -175,6 +175,10 @@ def status_of(here, there, baseline=None):
 	notes = []
 	if here.get("roles") != there.get("roles"):
 		notes.append("local roles differ")
+	if not handlers.same_method(here["fingerprint"], there["fingerprint"]):
+		return UNKNOWN, "the two servers have different handlers for this type: send yours in the Handlers tab, or install the same version of its product on both"
+	if baseline is not None and not handlers.same_method(baseline, here["fingerprint"]):
+		baseline = None             # seen equal before the handler was changed
 	equal = here["fingerprint"] == there["fingerprint"]
 	reordered = _order_differs(here, there)
 	if reordered:
@@ -183,7 +187,7 @@ def status_of(here, there, baseline=None):
 	if equal:
 		return (DIFFERENT if reordered else SAME), note
 	if not (here.get("exact") and there.get("exact")):
-		return UNKNOWN, "not equal, but there is no handler for this type to tell if it matters"
+		return UNKNOWN, "not equal. There is no handler for this type: make one in the Handlers tab"
 	if baseline is None:
 		return DIFFERENT, note
 	if here["fingerprint"] == baseline:

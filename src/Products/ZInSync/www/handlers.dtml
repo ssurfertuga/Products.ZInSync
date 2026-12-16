@@ -1,0 +1,133 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<p class="form-help">
+			A handler tells ZInSync which values of an object are copied and which belong to one server. Many come with ZInSync or with the product itself.
+			For the other types you can make one here, without programming.
+		</p>
+		<dtml-if offers>
+			<h3>Sent by other servers</h3>
+			<table class="table table-sm">
+				<thead>
+					<tr>
+						<th scope="col">Type</th>
+						<th scope="col">From</th>
+						<th scope="col">Decide</th>
+					</tr>
+				</thead>
+				<tbody>
+					<dtml-in offers mapping>
+						<tr>
+							<td>
+								<dtml-var o_type html_quote><br>
+								<small class="text-muted"><dtml-var o_class html_quote></small>
+							</td>
+							<td><dtml-var o_server html_quote></td>
+							<td>
+								<a class="btn btn-sm btn-primary" href="<dtml-var o_link html_quote>">Look and save</a>
+								<form action="<dtml-var here_url html_quote>/manage_refuseHandler" method="post" class="d-inline">
+									<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+									<input type="hidden" name="offer" value="<dtml-var o_id html_quote>">
+									<input class="btn btn-sm btn-secondary" type="submit" value="Refuse">
+								</form>
+							</td>
+						</tr>
+					</dtml-in>
+				</tbody>
+			</table>
+		</dtml-if>
+		<h3>Types found here</h3>
+		<dtml-unless complete>
+			<p class="alert alert-info">There are too many objects to look at all of them, so types may be missing in this list.</p>
+		</dtml-unless>
+		<dtml-if types>
+			<dtml-unless missing>
+				<p>Every type here that can have a handler has one.</p>
+			</dtml-unless>
+			<table class="table table-sm">
+				<thead>
+					<tr>
+						<th scope="col">Type</th>
+						<th scope="col">Objects</th>
+						<th scope="col">Handler</th>
+						<th scope="col">Change</th>
+					</tr>
+				</thead>
+				<tbody>
+					<dtml-in types mapping>
+						<tr>
+							<td>
+								<dtml-var h_type html_quote><br>
+								<small class="text-muted"><dtml-var h_class html_quote></small>
+							</td>
+							<td>
+								<dtml-var h_count html_quote>
+								<dtml-if h_example>
+									<br><small class="text-muted">for example <dtml-var h_example html_quote></small>
+								</dtml-if>
+							</td>
+							<td>
+								<dtml-var h_state html_quote>
+								<dtml-if h_own>
+									<dtml-unless h_change>
+										<br><small class="text-muted">The one made here is no longer used.</small>
+									</dtml-unless>
+								</dtml-if>
+							</td>
+							<td>
+								<dtml-if h_make>
+									<a class="btn btn-sm btn-primary" href="<dtml-var h_make html_quote>">Make a handler</a>
+								</dtml-if>
+								<dtml-if h_change>
+									<a class="btn btn-sm btn-outline-primary" href="<dtml-var h_change html_quote>">Change</a>
+								</dtml-if>
+								<dtml-if h_own>
+									<form action="<dtml-var here_url html_quote>/manage_deleteHandler" method="post" class="d-inline">
+										<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+										<input type="hidden" name="type" value="<dtml-var h_class html_quote>">
+										<label><input type="checkbox" name="confirm" value="1"> Remove the handler</label>
+										<input class="btn btn-sm btn-danger" type="submit" value="Remove">
+									</form>
+								</dtml-if>
+							</td>
+						</tr>
+					</dtml-in>
+				</tbody>
+			</table>
+		<dtml-else>
+			<p>There are no objects here yet.</p>
+		</dtml-if>
+		<dtml-if servers>
+			<h3>Other servers</h3>
+			<p class="form-help">Both servers need the same handlers. What is sent waits on the other side until someone there looks at it and saves it.</p>
+			<dtml-in servers mapping>
+				<div class="mb-2">
+					<strong><dtml-var p_title html_quote></strong>
+					<dtml-if any_own>
+						<form action="<dtml-var here_url html_quote>/manage_sendHandlers" method="post" class="d-inline">
+							<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+							<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+							<input class="btn btn-sm btn-secondary" type="submit" value="Send the handlers made here">
+						</form>
+					</dtml-if>
+					<form action="<dtml-var here_url html_quote>/manage_getHandlers" method="post" class="d-inline">
+						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+						<input type="hidden" name="server" value="<dtml-var p_id html_quote>">
+						<input class="btn btn-sm btn-secondary" type="submit" value="Get the handlers made there">
+					</form>
+				</div>
+			</dtml-in>
+		</dtml-if>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

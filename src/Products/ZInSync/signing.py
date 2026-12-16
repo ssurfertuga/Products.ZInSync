@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import secrets
 
-PROTOCOL = 1
+PROTOCOL = 2
 MAX_SKEW = 300                 # seconds the two clocks may differ
 CODE_PREFIX = "zinsync1-"
 HEADERS = ("Protocol", "Key", "From", "Time", "Nonce", "Operation", "Signature")

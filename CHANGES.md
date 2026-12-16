@@ -1,5 +1,20 @@
 # Changes
 
+## 1.0.0 (2026-12)
+
+First final version. Both servers need this version: it doesn't work together with 1.0.0rc1. Settings, servers and history stay.
+
+- New tab *Handlers*: lists the types found, and lets you make a handler for types whose product brings none, without programming. It is tried with your objects before it is saved,
+  and can be sent to the other server, where someone accepts it.
+- Complete copies, as a last resort for types without a handler. They need an own right, a Manager on both servers, and are checked again by the receiving server.
+- Other ZInSync objects can be compared and copied if both administrators allow it, without servers, keys, rights and history.
+- More kinds of values can be copied: BTrees, counters, sets of them, files stored as blobs, time spans, decimals, UUIDs, and the inner objects of a product.
+- Handlers of products can name values that stay on each server (`own`) and values only a new copy starts with (`only_new`).
+- Undoing a deletion brings back everything, also the values that are never copied.
+- When the two servers have different handlers for a type, the comparison says so.
+- New permission *ZInSync: Manage handlers*.
+- The message about missing rights says where to allow them, and the *Servers* tab says that one pairing code is enough for both directions.
+
 ## 1.0.0rc1 (2026-12)
 
 - Release candidate.

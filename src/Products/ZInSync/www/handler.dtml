@@ -1,0 +1,101 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<p><a href="<dtml-var here_url html_quote>/manage_handlers">All handlers</a></p>
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<h3>Handler for <dtml-var t_type html_quote> <small class="text-muted"><dtml-var t_class html_quote></small></h3>
+		<dtml-if t_server>
+			<p class="alert alert-info">Sent by <dtml-var t_server html_quote>. Check it, then save it to use it here.</p>
+		</dtml-if>
+		<p>
+			<dtml-if t_count>
+				These are the values found in <dtml-var t_count html_quote> objects of this type. Title, properties, permission settings and proxy roles are always copied.
+			<dtml-else>
+				There is no object of this type here, so the handler can't be tried.
+			</dtml-if>
+		</p>
+		<dtml-if problems>
+			<ul>
+				<dtml-in problems mapping>
+					<li><dtml-var x_text html_quote></li>
+				</dtml-in>
+			</ul>
+		</dtml-if>
+		<form action="<dtml-var here_url html_quote>/manage_saveHandler" method="post">
+			<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+			<input type="hidden" name="type" value="<dtml-var t_class html_quote>">
+			<input type="hidden" name="offer" value="<dtml-var t_offer html_quote>">
+			<dtml-if values>
+				<table class="table table-sm">
+					<thead>
+						<tr>
+							<th scope="col">Value</th>
+							<th scope="col">Contains</th>
+							<th scope="col">What to do</th>
+							<th scope="col">Compare line by line</th>
+						</tr>
+					</thead>
+					<tbody>
+						<dtml-in values mapping>
+							<tr>
+								<td><label for="value_<dtml-var v_name html_quote>"><dtml-var v_name html_quote></label></td>
+								<td>
+									<dtml-var v_kind html_quote>
+									<dtml-if v_example>
+										<br><small class="text-muted" style="overflow-wrap:anywhere"><dtml-var v_example html_quote></small>
+									</dtml-if>
+									<dtml-if v_problem>
+										<br><small>Can't be copied: <dtml-var v_problem html_quote></small>
+									</dtml-if>
+								</td>
+								<td>
+									<select id="value_<dtml-var v_name html_quote>" name="value_<dtml-var v_name html_quote>" class="form-control form-control-sm">
+										<dtml-in v_choices mapping>
+											<option value="<dtml-var c_value html_quote>"<dtml-if c_chosen> selected</dtml-if>><dtml-var c_word html_quote></option>
+										</dtml-in>
+									</select>
+								</td>
+								<td>
+									<dtml-if v_can_text>
+										<input type="checkbox" name="text_<dtml-var v_name html_quote>" value="1" aria-label="Compare <dtml-var v_name html_quote> line by line"<dtml-if v_text> checked</dtml-if>>
+									</dtml-if>
+								</td>
+							</tr>
+						</dtml-in>
+					</tbody>
+				</table>
+			<dtml-else>
+				<p>Its objects hold no other values. Save the handler, and they can be copied.</p>
+			</dtml-if>
+			<ul class="form-help">
+				<li><strong>Always copy:</strong> settings and content.</li>
+				<li><strong>Only when the object is new:</strong> a new copy starts with it; afterwards each server has its own.</li>
+				<li><strong>Never copy:</strong> passwords, keys, caches, counters and logs. ZInSync suggests this from the name: check it.</li>
+			</ul>
+			<dtml-if t_inner>
+				<p><small class="text-muted">The values also hold objects of these types of the same product, which are copied with them: <dtml-var t_inner html_quote></small></p>
+			</dtml-if>
+			<dtml-if missing>
+				<div class="alert alert-warning">
+					A new copy would start without: <strong><dtml-var missing html_quote></strong>. Some products make such a value themselves when it is needed, others then fail.
+					If you aren't sure, choose <em>Only when the object is new</em> for it.<br>
+					<label class="mt-2"><input type="checkbox" name="accept_missing" value="1"> That is all right for this product</label>
+				</div>
+			</dtml-if>
+			<div class="zmi-controls">
+				<input class="btn btn-secondary" type="submit" name="only_try" value="Try it">
+				<input class="btn btn-primary" type="submit" value="Try and save">
+			</div>
+		</form>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

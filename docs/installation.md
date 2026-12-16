@@ -70,6 +70,8 @@ Apache:
 
 Install the new version on both servers and restart them. Settings, servers and history stay. Two versions that can't work together say so.
 
+1.0.0 and 1.0.0rc1 can't work together. After going back to 1.0.0rc1, handlers made in the *Handlers* tab are not used, and backups of complete copies can't be undone.
+
 ## Removing
 
 Delete the ZInSync objects first, then remove the package and restart. The other way round leaves broken objects in the database.

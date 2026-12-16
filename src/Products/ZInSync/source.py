@@ -59,7 +59,7 @@ def details(base, path, key, connections=False):
 	for label, value in content.items():
 		item = result["items"][label] = {"digest": _digest(key, value)}
 		if not exact:
-			item["hidden"] = "this type has no handler, so its values are not shown"
+			item["hidden"] = "this type has no handler, so its values are not shown. Make one in the Handlers tab"
 		elif handlers.is_secret(label):
 			item["hidden"] = "the name suggests a secret, so the value is not shown"
 		elif label in texts and isinstance(value, str):

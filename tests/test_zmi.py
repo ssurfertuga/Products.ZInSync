@@ -23,7 +23,7 @@ for name in ("ZInSync", "PythonScripts", "PageTemplates", "ZSQLMethods", "BTreeF
 USER = ZopeTestCase.user_name
 AUTH = f"{USER}:{ZopeTestCase.user_password}"
 HOSTILE = ("<script>alert(1)</script>", '"><img src=x onerror=alert(1)>', "</textarea><b>broken</b>", '" onmouseover="alert(1)')
-PAGES = ("manage_compare", "manage_differences", "manage_servers", "manage_server?server=other", "manage_settings", "manage_about")
+PAGES = ("manage_compare", "manage_differences", "manage_servers", "manage_server?server=other", "manage_settings", "manage_handlers", "manage_about")
 
 
 def setUpModule():
@@ -99,8 +99,8 @@ class Forms(Base):
 		self.pair()
 		forms = [n for n in dir(zinsync.ZInSync) if n in (
 			"manage_addServer", "manage_editServer", "manage_testServer", "manage_newCode", "manage_enterCode", "manage_deleteServer",
-			"manage_newIdentity", "manage_editSettings")]
-		self.assertEqual(len(forms), 8)
+			"manage_newIdentity", "manage_editSettings", "manage_saveHandler", "manage_deleteHandler", "manage_sendHandlers", "manage_getHandlers", "manage_refuseHandler")]
+		self.assertEqual(len(forms), 13)
 		before = self.z._peers["other"].key
 		for form in forms:
 			fields = {"server": "other", "title": "Changed", "confirm": "1", "timeout": "20", "max_objects": "20"}
@@ -118,17 +118,18 @@ class Forms(Base):
 		self.folder.manage_permission("ZInSync: Compare", ["Reader"], 1)
 		self.folder.manage_permission("View management screens", ["Reader"], 1)
 		self.assertEqual(self.get("manage_compare", basic="reader:reader-password").getStatus(), 200)
-		for page in ("manage_servers", "manage_server?server=other", "manage_settings"):
+		for page in ("manage_servers", "manage_server?server=other", "manage_settings", "manage_handlers", "manage_handler?type=x"):
 			self.assertEqual(self.get(page, basic="reader:reader-password").getStatus(), 401, page)
 		for form in ("manage_addServer", "manage_newCode", "manage_editSettings"):
 			self.assertEqual(self.post(form, basic="reader:reader-password", server="other").getStatus(), 401, form)
 
 	def test_every_method_is_protected(self):
 		"""A method without a declaration could be called from the web or from a script."""
+		from Products.ZInSync import handler_pages
 		from Products.ZInSync import jobs
 		from Products.ZInSync import scripting
 		from Products.ZInSync import zmi
-		for cls in (zinsync.ZInSync, zmi.ManagementPages, jobs.Jobs, scripting.Scripting):
+		for cls in (zinsync.ZInSync, zmi.ManagementPages, jobs.Jobs, scripting.Scripting, handler_pages.HandlerPages):
 			for name, value in vars(cls).items():
 				if callable(value) and not name.startswith("__") and not name.endswith("__roles__") and name not in ("rpc", "security"):
 					self.assertTrue(hasattr(zinsync.ZInSync, name + "__roles__") or name.startswith("_") and name.endswith("_page"), f"{cls.__name__}.{name}")
@@ -325,6 +326,70 @@ class Forms(Base):
 		self.assertIsNone(zinsync.clean_entry({"path": "elsewhere"}, ("news",)))
 
 
+class Handlers(Base):
+	"""The Handlers tab of one server."""
+
+	THING, STRICT = "Products.Other.thing.Thing", "Products.Other.thing.Strict"
+
+	def afterSetUp(self):
+		super().afterSetUp()
+		import otherproduct
+		otherproduct.install()
+		self.folder.manage_addFolder("other")
+		otherproduct.fill(self.folder.other)
+
+	def text(self, answer):
+		self.assertEqual(answer.getStatus(), 200)
+		return html.unescape(answer.getBody().decode())
+
+	def test_make_change_remove(self):
+		page = self.text(self.get("manage_handlers"))
+		for words in ("Other Thing", "Comes with ZInSync", "Make a handler", "other/item"):
+			self.assertIn(words, page)
+		self.assertIn("not the name of a type", self.text(self.get("manage_handler?type=")))
+		self.assertIn("already", self.text(self.get("manage_handler?type=OFS.Folder.Folder")))
+		self.assertIn("is not installed", self.text(self.post("manage_saveHandler", type="Products.Missing.Thing")))
+		self.assertIn("saved", self.text(self.post("manage_saveHandler", type=self.THING, value_color="new", value__token="nonsense")))
+		saved = self.z._own_handlers[self.THING]
+		self.assertEqual((saved["values"]["color"], saved["values"]["_token"], saved["texts"]), ("new", "never", []))
+		self.text(self.post("manage_saveHandler", type=self.THING, value_color="always", text_template="1"))
+		saved = self.z._own_handlers[self.THING]
+		self.assertEqual((saved["values"]["color"], saved["texts"], saved["user"]), ("always", ["template"], USER))
+		self.assertIn("Tick the box", self.text(self.post("manage_deleteHandler", type=self.THING)))
+		self.assertIn("removed", self.text(self.post("manage_deleteHandler", type=self.THING, confirm="1")))
+		self.assertEqual(len(self.z._own_handlers), 0)
+
+	def test_missing_values_need_a_tick(self):
+		self.assertIn("start without: <strong>_key", self.text(self.post("manage_saveHandler", type=self.STRICT)))
+		self.assertEqual(len(self.z._own_handlers), 0)
+		self.assertIn("saved", self.text(self.post("manage_saveHandler", type=self.STRICT, accept_missing="1")))
+
+	def test_a_failing_trial_is_not_saved(self):
+		with mock.patch("Products.Other.thing.Thing.__init__", lambda self, id: setattr(self, "_notes", 1) or setattr(self, "id", id)), \
+				mock.patch("Products.ZInSync.transfer.set_state", lambda *args, **kw: None):
+			self.assertIn("not equal", self.text(self.post("manage_saveHandler", type=self.THING)))
+		self.assertEqual(len(self.z._own_handlers), 0)
+
+	def test_the_handler_of_the_product_wins(self):
+		from Products.ZInSync import handlers
+		self.post("manage_saveHandler", type=self.THING)
+		with mock.patch.dict(handlers.registry(), {self.THING: handlers.TypeHandler()}):
+			self.assertIn("no longer used", self.text(self.get("manage_handlers")))
+			with handlers.working_for(self.z):
+				self.assertNotIsInstance(handlers.find(self.folder.other.item), type(self.z.own_handlers()[self.THING]))
+
+	def test_hostile_names(self):
+		for value in HOSTILE:
+			for page in (self.get("manage_handler?" + urlencode({"type": value})), self.get("manage_handler?" + urlencode({"offer": value})), self.post("manage_saveHandler", type=value), self.post("manage_deleteHandler", type=value)):
+				self.assertNotIn(value, page.getBody().decode())
+		setattr(self.folder.other.item.aq_base, "color", HOSTILE[0])
+		self.assertNotIn(HOSTILE[0], self.get(f"manage_handler?type={self.THING}").getBody().decode())
+
+	def test_a_copied_object_keeps_its_handlers(self):
+		self.post("manage_saveHandler", type=self.THING)
+		self.assertIn(self.THING, self.z.own_handlers())
+
+
 class Rpc(Base):
 	"""Requests as another server would send them, and others."""
 
@@ -474,13 +539,32 @@ class Rpc(Base):
 		self.pair(may_read="1", may_copy="1", user=USER)
 		from Products.ZInSync import transfer
 		mark = transfer.mark_of(self.folder.news.page)
-		good = self.ask("export", {"items": [["news/page", mark]], "last": True})
+		good = self.ask("export", {"items": [["news/page", mark, "add"]], "last": True})
 		self.assertEqual(good.getStatus(), 200)
 		for path in ("news/acl_users", "news/mail", "zinsync", "news/../..", "news/missing", "news/acl_users/x"):
-			self.assertIn(self.ask("export", {"items": [[path, mark]], "last": True}).getStatus(), (400, 409), path)
-		self.assertEqual(self.ask("export", {"items": [["news/page", "0"]], "last": True}).getStatus(), 409)
+			self.assertIn(self.ask("export", {"items": [[path, mark, "add"]], "last": True}).getStatus(), (400, 409), path)
+		self.assertEqual(self.ask("export", {"items": [["news/page", "0", "add"]], "last": True}).getStatus(), 409)
 		self.folder.news.page.manage_permission("View management screens", [], 0)
-		self.assertEqual(self.ask("export", {"items": [["news/page", mark]], "last": True}).getStatus(), 409)
+		self.assertEqual(self.ask("export", {"items": [["news/page", mark, "add"]], "last": True}).getStatus(), 409)
+
+	def test_offers(self):
+		import otherproduct
+		otherproduct.install()
+		good = {"class": "Products.Other.thing.Thing", "type": "<b>x", "folder": False, "values": {"title": "always"}, "texts": [], "inner": []}
+		self.pair()
+		self.assertEqual(self.ask("offer", {"handlers": [good]}).getStatus(), 403)
+		self.pair_again(may_read="1", user=USER)
+		for bad in (None, "x", [1], [{}], [{**good, "inner": ["os.system"]}], [{**good, "values": {"_owner": "always"}}], [good] * 300):
+			self.assertIn(self.ask("offer", {"handlers": bad}).getStatus(), (400, 409), str(bad)[:60])
+		self.assertEqual(len(self.z._offers), 0)
+		self.assertEqual(json.loads(self.ask("offer", {"handlers": [good, good]}).getBody()), {"new": 2, "same": 0})
+		self.assertEqual((len(self.z._offers), len(self.z._own_handlers)), (1, 0))          # only waits
+		page = self.get("manage_handlers").getBody().decode()
+		self.assertIn("&lt;b&gt;x", page)
+		self.assertNotIn("<b>x", page)
+		self.assertEqual(json.loads(self.ask("handlers", {}).getBody()), {"handlers": []})
+		self.assertIn(b"Refused", self.post("manage_refuseHandler", offer=list(self.z._offers)[0]).getBody())
+		self.assertEqual(len(self.z._offers), 0)
 
 	def test_new_code(self):
 		peer = self.pair(may_read="1", user=USER)

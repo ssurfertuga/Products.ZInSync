@@ -17,6 +17,7 @@ from ZODB.POSException import ConflictError
 
 from Products.ZInSync import about
 from Products.ZInSync import compare
+from Products.ZInSync import handlers
 from Products.ZInSync import jobs
 from Products.ZInSync import signing
 from Products.ZInSync import source
@@ -61,7 +62,7 @@ def versions():
 
 
 def op_hello(zinsync, peer, data):
-	return {"server": zinsync.server_id(), "title": str(zinsync.title)[:200], "versions": versions(), "rights": {r: bool(getattr(peer, f"may_{r}")) for r in ("read", "copy", "write", "delete")}, "approval": peer.needs_approval}
+	return {"server": zinsync.server_id(), "title": str(zinsync.title)[:200], "versions": versions(), "rights": {r: bool(getattr(peer, f"may_{r}")) for r in ("read", "copy", "write", "delete", "whole")}, "approval": peer.needs_approval}
 
 
 def op_compare(zinsync, peer, data):
@@ -75,18 +76,27 @@ def op_source(zinsync, peer, data):
 	return source.details(zinsync.base(), data.get("path", ""), peer.key, bool(zinsync.connections))
 
 
+def op_handlers(zinsync, peer, data):
+	return {"handlers": zinsync.handler_descriptions()}
+
+
+def op_offer(zinsync, peer, data):
+	return zinsync.receive_handlers(peer, data.get("handlers"))
+
+
 # operation -> (function, the right the peer needs)
 OPERATIONS = {
 	"hello": (op_hello, None),
 	"compare": (op_compare, "may_read"), "source": (op_source, "may_read"),
 	"export": (jobs.op_export, "may_copy"), "fetch": (jobs.op_fetch, "may_copy"),
+	"handlers": (op_handlers, "may_read"), "offer": (op_offer, "may_read"),
 	"plan": (jobs.op_plan, "may_write"), "part": (jobs.op_part, "may_write"), "apply": (jobs.op_apply, "may_write"),
 	"state": (jobs.op_state, None), "cancel": (jobs.op_cancel, None),
 }
 REFUSALS = {
-	"may_read": "the other server doesn't allow reading",
-	"may_copy": "the other server doesn't allow copying objects from it",
-	"may_write": "the other server doesn't allow changes by this server",
+	"may_read": "the other server doesn't allow reading yet: allow it there, in the tab Servers, on its page for this server",
+	"may_copy": "the other server doesn't allow copying objects from it yet: allow it there, in the tab Servers, on its page for this server",
+	"may_write": "the other server doesn't allow changes by this server yet: allow them there, in the tab Servers, on its page for this server",
 }
 
 
@@ -182,6 +192,7 @@ def _answer(zinsync, peer, key, headers, body, request):
 	previous = getSecurityManager()
 	newSecurityManager(None, user)
 	try:
-		return operation(zinsync, peer, data)
+		with handlers.working_for(zinsync):
+			return operation(zinsync, peer, data)
 	finally:
 		setSecurityManager(previous)

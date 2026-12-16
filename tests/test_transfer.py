@@ -158,7 +158,7 @@ class Copying(ZopeTestCase.ZopeTestCase):
 
 	def pack(self, actions):
 		stream = tempfile.TemporaryFile()
-		transfer.pack(self.one, [(a["path"], a["source"]) for a in actions if a["action"] != "delete"], stream, LIMIT)
+		transfer.pack(self.one, [(a["path"], a["source"], "whole" if a.get("whole") else a["action"]) for a in actions if a["action"] != "delete"], stream, LIMIT)
 		return stream
 
 	def copy(self, *args, **kw):
@@ -463,7 +463,7 @@ class Copying(ZopeTestCase.ZopeTestCase):
 				transfer.apply(self.two, actions, io.BytesIO(raw), tempfile.TemporaryFile(), LIMIT)
 		self.assertNotEqual(self.two.news.page(), "new")
 		with self.assertRaisesRegex(transfer.TransferError, "larger than"):
-			transfer.pack(self.one, [(a["path"], a["source"]) for a in actions], tempfile.TemporaryFile(), 100)
+			transfer.pack(self.one, [(a["path"], a["source"], a["action"]) for a in actions], tempfile.TemporaryFile(), 100)
 
 	def test_selection(self):
 		self.assertEqual(transfer.top_paths(["a/b", "a", "a/b/c", "ab", "/c/"]), ["a", "ab", "c"])
@@ -519,14 +519,14 @@ class Connections(ZopeTestCase.ZopeTestCase):
 			kept, skipped = self.plan(here, there)
 			self.assertEqual((kept, skipped), ([], everything), (here, there))
 		with self.assertRaises(transfer.TransferError):
-			transfer.pack(self.one, [("mail", transfer.mark_of(self.one.mail))], io.BytesIO(), LIMIT)
+			transfer.pack(self.one, [("mail", transfer.mark_of(self.one.mail), "add")], io.BytesIO(), LIMIT)
 
 	def copy(self):
 		kept, skipped = self.plan(True, True)
 		self.assertEqual(skipped, {"acl_users"})
 		stream, backup = tempfile.TemporaryFile(), tempfile.TemporaryFile()
-		transfer.pack(self.one, [(a["path"], a["source"]) for a in kept], stream, LIMIT, True)
-		transfer.apply(self.two, kept, stream, backup, LIMIT, connections=True)
+		transfer.pack(self.one, [(a["path"], a["source"], a["action"]) for a in kept], stream, LIMIT, True)
+		transfer.apply(self.two, kept, stream, backup, LIMIT, rules=transfer.Rules(connections=True))
 		return {a["path"]: a["action"] for a in kept}
 
 	def test_copy_and_update(self):

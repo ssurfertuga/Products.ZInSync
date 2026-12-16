@@ -86,9 +86,33 @@
 				<h4>Not copied</h4>
 				<ul>
 					<dtml-in j_skipped mapping>
-						<li><strong><dtml-var s_path html_quote></strong>: <dtml-var s_note html_quote></li>
+						<li>
+							<strong><dtml-var s_path html_quote></strong>: <dtml-var s_note html_quote>.
+							<dtml-if s_whole>
+								<br><label><input type="checkbox" form="zinsync_complete" name="complete:list" value="<dtml-var s_key html_quote>"> Copy it completely</label>
+							</dtml-if>
+						</li>
 					</dtml-in>
 				</ul>
+				<dtml-if j_offer>
+					<form action="<dtml-var here_url html_quote>/manage_prepare" method="post" id="zinsync_complete" class="mb-4">
+						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+						<input type="hidden" name="server" value="<dtml-var j_peer html_quote>">
+						<input type="hidden" name="direction" value="<dtml-var j_kind html_quote>">
+						<input type="hidden" name="mode" value="<dtml-var j_mode html_quote>">
+						<dtml-in j_roots mapping>
+							<input type="hidden" name="paths:list" value="<dtml-var o_path html_quote>">
+						</dtml-in>
+						<dtml-in j_complete mapping>
+							<input type="hidden" name="complete:list" value="<dtml-var o_path html_quote>">
+						</dtml-in>
+						<p class="form-help">
+							A handler, made in the <a href="<dtml-var here_url html_quote>/manage_handlers">Handlers tab</a>, is the better way. A complete copy is the last resort: it takes over everything
+							in the object, also passwords, keys and logs, and replaces the object at the destination with all it holds. The destination must allow it.
+						</p>
+						<input class="btn btn-secondary" type="submit" value="Add the ticked ones to the preview">
+					</form>
+				</dtml-if>
 			</dtml-if>
 			<dtml-if j_any>
 				<table class="table table-sm">
@@ -129,10 +153,13 @@
 						<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
 						<input type="hidden" name="job" value="<dtml-var j_id html_quote>">
 						<dtml-if j_need_delete>
-							<p><label><input type="checkbox" name="confirm_delete" value="1" required> Yes, delete the objects listed above on <dtml-var j_where html_quote></label></p>
+							<p><label><input type="checkbox" name="confirm_delete" value="1" required> Yes, delete or replace the objects marked red above on <dtml-var j_where html_quote></label></p>
 						</dtml-if>
 						<dtml-if j_need_conflict>
 							<p><label><input type="checkbox" name="confirm_conflict" value="1" required> Yes, overwrite the changes made on <dtml-var j_where html_quote></label></p>
+						</dtml-if>
+						<dtml-if j_whole>
+							<div class="alert alert-warning">Objects copied completely bring everything along, also passwords, keys and logs of the server they come from.</div>
 						</dtml-if>
 						<dtml-if j_approval>
 							<div class="alert alert-info">The changes wait on <dtml-var j_where html_quote> until someone approves them there.</div>

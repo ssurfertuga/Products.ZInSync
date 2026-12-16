@@ -5,17 +5,21 @@ Plain values are None, bool, int, float, str, bytes, Digest, and lists and dicts
 
 import hashlib
 import struct
+import uuid
 from datetime import date
 from datetime import datetime
 from datetime import time as day_time
+from datetime import timedelta
+from decimal import Decimal
 
 from Acquisition import aq_base
+from BTrees.Length import Length
 from DateTime import DateTime
 from persistent import Persistent
 from ZODB.blob import Blob
 
 ENCODING_VERSION = 1           # changes whenever the same content would give another fingerprint
-MAX_NODES = 20000              # values read from one object before it is called not comparable
+MAX_NODES = 200000             # values read from one object before it is called not comparable
 MAX_DEPTH = 60
 CHUNK = 64 * 1024
 
@@ -128,6 +132,8 @@ class _Reader:
 			return ["DateTime", value.micros(), value.timezone() or ""]
 		if isinstance(value, (datetime, date, day_time)):
 			return [type(value).__name__, value.isoformat()]
+		if isinstance(value, (timedelta, Decimal, uuid.UUID)):
+			return [type(value).__name__, str(value)]
 		if isinstance(value, (list, tuple)):
 			return [self.read(item, depth + 1) for item in value]
 		if isinstance(value, (set, frozenset)):
@@ -152,6 +158,8 @@ class _Reader:
 			with value.open("r") as stream:
 				return digest_stream(stream)
 		name = class_name(value)
+		if isinstance(value, Length):
+			return [name, int(value())]
 		if name.startswith("BTrees."):
 			if hasattr(value, "items"):
 				return [name, self.read_mapping(value.items(), depth)]
@@ -161,12 +169,23 @@ class _Reader:
 		else:
 			state = getattr(value, "__dict__", None)
 			if state is None:
-				raise CannotCompare(f"holds a {name}")
+				return [name, self.read_parts(value, name, depth)]
 		if isinstance(state, dict):
 			state = self.read_mapping(clean_state(state).items(), depth)
 		else:
 			state = self.read(state, depth + 1)
 		return [name, state]
+
+	def read_parts(self, value, name, depth):
+		"""What Python would store of an object without a dictionary."""
+		try:
+			parts = value.__reduce_ex__(2)
+		except Exception:
+			raise CannotCompare(f"holds a {name}") from None
+		if isinstance(parts, str):
+			return ["name", parts]
+		parts = [*parts, None, None, None][:5]
+		return [self.read(part, depth + 1) for part in (*parts[:3], *(list(p) if p is not None else None for p in parts[3:]))]
 
 
 def plain(value):

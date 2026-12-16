@@ -77,6 +77,13 @@
 					<small class="form-text text-muted">Off by default: they usually differ between servers and contain passwords, which a copy carries along. Both servers must allow it.</small>
 				</div>
 			</div>
+			<div class="form-group row">
+				<div class="form-label col-sm-3 col-md-2">ZInSync objects</div>
+				<div class="col-sm-9 col-md-10">
+					<label><input type="checkbox" name="zinsyncs" value="1"<dtml-if s_zinsyncs> checked</dtml-if>> Also compare and copy other ZInSync objects</label>
+					<small class="form-text text-muted">Only their title and limits are copied. Servers, keys, rights, handlers and history stay on each server. Both servers must allow it. This object itself never takes part.</small>
+				</div>
+			</div>
 			<div class="zmi-controls">
 				<input class="btn btn-primary" type="submit" value="Save">
 			</div>

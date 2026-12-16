@@ -133,7 +133,7 @@ class ManagementPages:
 				"r_status": compare.STATUS[row["status"]][0], "r_help": compare.STATUS[row["status"]][1],
 				"r_badge": BADGES[row["status"]], "r_note": row["note"], "r_inside": row["inside"],
 				"r_here": when(here.get("modified")), "r_there": when(there.get("modified")),
-				"r_key": row["path"], "r_select": row["status"] not in (compare.NOT_COMPARED, compare.NO_ACCESS, compare.UNKNOWN),
+				"r_key": row["path"], "r_select": row["status"] not in (compare.NOT_COMPARED, compare.NO_ACCESS),
 				"r_open": self._link("manage_compare", peer, row["path"], values) if folder and row["path"] != path else "",
 				"r_detail": self._link("manage_differences", peer, row["path"], values) if detail else "",
 			})
@@ -186,14 +186,13 @@ class ManagementPages:
 
 	@security.protected(permissions.TRANSFER)
 	@zpublish(methods="POST")
-	def manage_prepare(self, REQUEST, server="", paths=(), direction="", mode=transfer.MERGE):
+	def manage_prepare(self, REQUEST, server="", paths=(), direction="", mode=transfer.MERGE, complete=()):
 		"""Work out what copying the selected objects would change, and show it. Changes nothing."""
 		self._check_form(REQUEST)
 		self._upgrade()
 		try:
-			if isinstance(paths, str):
-				paths = [paths]
-			job = self.start_transfer(self.peer(_string(server)), _string(direction), [p for p in paths if isinstance(p, str)], _string(mode))
+			paths, complete = ([p for p in ([given] if isinstance(given, str) else given) if isinstance(p, str)] for given in (paths, complete))
+			job = self.start_transfer(self.peer(_string(server)), _string(direction), paths, _string(mode), complete)
 		except (client.PeerError, TransferError, ValueError) as exc:
 			return self._page("_transfer_page", REQUEST, "Compare", job=[], page_error=self._say(exc) + " Nothing was changed.")
 		return self._to_job(REQUEST, job)
@@ -205,11 +204,11 @@ class ManagementPages:
 		return ""
 
 	def _action_rows(self, actions):
-		words = {transfer.ADD: "Add", transfer.UPDATE: "Update", transfer.SWAP: "Replace by another type", transfer.DELETE: "Delete", "": "Copied"}
+		words = {transfer.ADD: "Add", transfer.UPDATE: "Update", transfer.SWAP: "Replace", transfer.DELETE: "Delete", "": "Copied"}
 		badges = {transfer.ADD: "badge-success", transfer.UPDATE: "badge-primary", transfer.SWAP: "badge-danger", transfer.DELETE: "badge-danger"}
 		ordered = sorted(actions, key=lambda a: (a["action"] not in transfer.DANGEROUS, not a.get("conflict")))
 		return [{
-			"a_path": a["path"] or "(base folder)", "a_type": a.get("type", ""), "a_word": words[a["action"]], "a_badge": badges.get(a["action"], "badge-secondary"),
+			"a_path": a["path"] or "(base folder)", "a_type": a.get("type", ""), "a_word": words[a["action"]] + (" completely" if a.get("whole") and a["action"] in (transfer.ADD, transfer.SWAP) else ""), "a_badge": badges.get(a["action"], "badge-secondary"),
 			"a_conflict": bool(a.get("conflict")), "a_inside": a.get("inside", 0),
 		} for a in ordered[:MAX_ROWS]]
 
@@ -217,7 +216,7 @@ class ManagementPages:
 		peer = self._peers.get(job.peer_id)
 		title = peer.title if peer is not None else "a removed server"
 		number = {k: sum(1 for a in job.actions if a["action"] == k) for k in (transfer.ADD, transfer.UPDATE, transfer.SWAP, transfer.DELETE)}
-		words = [f"{number[k]} {w}" for k, w in ((transfer.ADD, "added"), (transfer.UPDATE, "updated"), (transfer.SWAP, "replaced by another type"), (transfer.DELETE, "deleted")) if number[k]]
+		words = [f"{number[k]} {w}" for k, w in ((transfer.ADD, "added"), (transfer.UPDATE, "updated"), (transfer.SWAP, "replaced"), (transfer.DELETE, "deleted")) if number[k]]
 		percent = 0
 		if job.size:
 			percent = min(99, int(100 * (job.count * job.part if job.kind == jobs.PUSH else job.received) / job.size))
@@ -227,7 +226,9 @@ class ManagementPages:
 			"j_summary": ", ".join(words), "j_preview": job.state == jobs.PREVIEW, "j_running": job.state == jobs.RUNNING, "j_done": job.state == jobs.DONE,
 			"j_failed": job.state == jobs.FAILED, "j_unsure": job.state == jobs.UNSURE, "j_waiting": job.state == jobs.WAITING, "j_approval": job.needs_approval, "j_message": job.message, "j_stage": stages.get(job.stage, ""),
 			"j_percent": percent, "j_any": bool(job.actions), "j_rows": self._action_rows(job.actions), "j_more": max(0, len(job.actions) - MAX_ROWS),
-			"j_skipped": [{"s_path": s["path"] or "(base folder)", "s_note": s["note"]} for s in job.skipped[:MAX_ROWS]],
+			"j_skipped": [{"s_path": s["path"] or "(base folder)", "s_note": s["note"], "s_key": s["path"], "s_whole": bool(s.get("whole")) and job.state == jobs.PREVIEW and job.kind != jobs.RESTORE} for s in job.skipped[:MAX_ROWS]],
+			"j_whole": any(a.get("whole") for a in job.actions), "j_offer": job.state == jobs.PREVIEW and job.kind != jobs.RESTORE and any(s.get("whole") for s in job.skipped[:MAX_ROWS]),
+			"j_peer": job.peer_id, "j_kind": job.kind, "j_mode": job.mode, "j_roots": [{"o_path": p} for p in job.roots], "j_complete": [{"o_path": p} for p in job.complete],
 			"j_need_delete": bool(number[transfer.DELETE] or number[transfer.SWAP]), "j_need_conflict": any(a.get("conflict") for a in job.actions),
 			"j_back": f"{self.absolute_url()}/manage_compare" + (f"?{urlencode({'server': job.peer_id, 'deep': '1'})}" if peer is not None and peer.address else ""),
 			"j_restore": job.kind == jobs.RESTORE, "j_entry": f"{self.absolute_url()}/manage_historyEntry?{urlencode({'entry': job.entry_id})}",
@@ -405,11 +406,15 @@ class ManagementPages:
 
 	# Servers
 
-	security.declarePrivate("_type_rows")
+	security.declarePrivate("_type_rows", "_copyable_types")
+
+	@handlers.in_context
+	def _copyable_types(self):
+		return handlers.copyable_types()
 
 	def _type_rows(self, peer):
 		chosen = peer.write_types
-		known = handlers.copyable_types()
+		known = self._copyable_types()
 		titles = [t for _, t in known]
 		return [{"y_class": name, "y_title": title if titles.count(title) == 1 else f"{title} ({name})", "y_chosen": chosen is not None and name in chosen}
 			for name, title in known]
@@ -417,8 +422,8 @@ class ManagementPages:
 	def _peer_row(self, peer):
 		return {
 			"p_id": peer.id, "p_title": peer.title, "p_address": peer.address, "p_enabled": peer.enabled,
-			"p_may_read": peer.may_read, "p_may_copy": peer.may_copy, "p_may_write": peer.may_write, "p_may_delete": peer.may_delete,
-			"p_rights": ", ".join(w for r, w in (("read", "compare"), ("copy", "copy from here"), ("write", "change"), ("delete", "delete")) if getattr(peer, f"may_{r}")),
+			"p_may_read": peer.may_read, "p_may_copy": peer.may_copy, "p_may_write": peer.may_write, "p_may_delete": peer.may_delete, "p_may_whole": peer.may_whole,
+			"p_rights": ", ".join(w for r, w in (("read", "compare"), ("copy", "copy from here"), ("write", "change"), ("delete", "delete"), ("whole", "send complete copies")) if getattr(peer, f"may_{r}")),
 			"p_paths": "\n".join(peer.write_paths), "p_limited": peer.write_types is not None, "p_types": self._type_rows(peer), "p_user": peer.user_id, "p_allow_http": peer.allow_http, "p_approval": peer.needs_approval,
 			"p_plain": peer.address.startswith("http://"), "p_waiting": bool(peer.next_key), "p_seen": when(peer.last_seen),
 			"p_link": f"{self.absolute_url()}/manage_server?{urlencode({'server': peer.id})}",
@@ -521,7 +526,7 @@ class ManagementPages:
 	@security.protected(permissions.MANAGE_PEERS)
 	@zpublish(methods="POST")
 	def manage_editServer(self, REQUEST, server="", title="", address="", allow_http="", enabled="", may_read="", user="",
-			may_copy="", may_write="", may_delete="", write_paths="", limit_types="", types=(), needs_approval=""):
+			may_copy="", may_write="", may_delete="", write_paths="", limit_types="", types=(), needs_approval="", may_whole=""):
 		"""Save the address and the rights of a server."""
 		self._check_form(REQUEST)
 		try:
@@ -538,7 +543,7 @@ class ManagementPages:
 			chosen = None
 			if limit_types:
 				given = {types} if isinstance(types, str) else set(types)
-				chosen = tuple(sorted(name for name, _ in handlers.copyable_types() if name in given))
+				chosen = tuple(sorted(name for name, _ in self._copyable_types() if name in given))
 				if not chosen:
 					raise ValueError("tick at least one type, or allow all types")
 			account = (peer.user_folder, peer.user_id)
@@ -550,7 +555,7 @@ class ManagementPages:
 		peer.title, peer.address, peer.allow_http = title, address, bool(allow_http)
 		peer.enabled, peer.may_read = bool(enabled), bool(may_read)
 		peer.may_copy, peer.may_write, peer.may_delete, peer.write_paths = bool(may_copy), bool(may_write), bool(may_delete), places
-		peer.write_types, peer.needs_approval = chosen, bool(needs_approval)
+		peer.write_types, peer.needs_approval, peer.may_whole = chosen, bool(needs_approval), bool(may_whole)
 		peer.user_folder, peer.user_id = account
 		return self._server(REQUEST, server, page_message="Saved.")
 
@@ -575,7 +580,7 @@ class ManagementPages:
 			error = "Connected, but the two ZInSync versions compare differently: install the same version on both."
 			return self._server(REQUEST, server, page_error=error, tested=rows)
 		rights = answer.get("rights") if isinstance(answer.get("rights"), dict) else {}
-		words = (("read", "compare"), ("copy", "copy from it"), ("write", "change objects"), ("delete", "delete objects"))
+		words = (("read", "compare"), ("copy", "copy from it"), ("write", "change objects"), ("delete", "delete objects"), ("whole", "send complete copies"))
 		allowed = [w for r, w in words if rights.get(r) is True]
 		message = "Connected. " + (
 			"There this server may " + ", ".join(allowed) + "." + (" Its changes wait there for approval." if answer.get("approval") is True else "") if allowed
@@ -647,12 +652,12 @@ class ManagementPages:
 		container = "/".join(self.getPhysicalPath()[:-1]) or "/"
 		return self._page("_settings_page", REQUEST, "Settings", page_message=page_message, page_error=page_error,
 			container=container, s_title=self.title, s_base=self.base_path, s_timeout=self.timeout, s_max=self.max_objects,
-			s_part=self.part_kb, s_transfer=self.max_transfer_mb, s_count=self.backup_count, s_backup=self.backup_mb, s_connections=bool(self.connections))
+			s_part=self.part_kb, s_transfer=self.max_transfer_mb, s_count=self.backup_count, s_backup=self.backup_mb, s_connections=bool(self.connections), s_zinsyncs=bool(self.zinsyncs))
 
 	@security.protected(permissions.MANAGE_PEERS)
 	@zpublish(methods="POST")
 	def manage_editSettings(self, REQUEST, title="", base_path="", timeout="", max_objects="",
-			part_kb="", max_transfer_mb="", backup_count="", backup_mb="", connections=""):
+			part_kb="", max_transfer_mb="", backup_count="", backup_mb="", connections="", zinsyncs=""):
 		"""Save the settings."""
 		self._check_form(REQUEST)
 		try:
@@ -683,7 +688,7 @@ class ManagementPages:
 			for entry in self._history.values():
 				entry.backup, entry.backup_size, entry.index = None, 0, ()
 		self.part_kb, self.max_transfer_mb, self.backup_count, self.backup_mb = part, largest, count, kept
-		self.connections = bool(connections)
+		self.connections, self.zinsyncs = bool(connections), bool(zinsyncs)
 		self.title, self.base_path, self.timeout, self.max_objects = _string(title)[:200], path, seconds, number
 		return self._settings(REQUEST, page_message="Saved.")
 

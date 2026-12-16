@@ -21,6 +21,7 @@ class Peer(Persistent):
 	may_copy = False             # copy objects from here
 	may_write = False            # add and update objects here
 	may_delete = False           # also delete them, or replace them by another type
+	may_whole = False            # send complete copies: objects of types without a handler, as they are stored
 	write_paths = ()             # where it may write; empty: everywhere in the base folder
 	write_types = None           # full class names it may add, change and delete; None: every type
 	needs_approval = False       # its changes wait until someone here approves them

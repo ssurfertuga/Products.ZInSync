@@ -41,6 +41,20 @@ else:
 	app.deep.manage_addFolder("er")
 	base = app.deep.er
 sample.fill(base)
+if "others" in sys.argv[4:]:                  # the product of someone else is installed on both; only the first has objects of it
+	import otherproduct
+	otherproduct.install()
+	base.manage_addFolder("other")
+	if side == "one":
+		otherproduct.fill(base.other)
+		for item in base.other.objectValues():
+			item.manage_setLocalRoles("admin", ["Owner"])          # as if admin had added them
+if "products" in sys.argv[4:] and side == "one":
+	base.manage_addFolder("tools")
+	base.tools.manage_addProduct["SiteReport"].manage_addSiteReport("report", "Report")
+	base.tools.manage_addProduct["SocialPublisher"].manage_addSocialPublisher("social", "Social")
+	for item in (base.tools, *base.tools.objectValues()):
+		item.manage_setLocalRoles("admin", ["Owner"])
 base.manage_addProduct["ZInSync"].manage_addZInSync("zinsync", side)
 transaction.commit()
 app._p_jar.close()

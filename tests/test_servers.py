@@ -31,10 +31,10 @@ def free_port():
 
 
 class Server:
-	def __init__(self, side, root, base):
+	def __init__(self, side, root, base, *more):
 		self.port = free_port()
 		self.log = open(os.path.join(root, side + ".log"), "w+")
-		self.process = subprocess.Popen([os.environ.get("ZINSYNC_TESTPY", INTERPRETER), os.path.join(HERE, "serve.py"), os.path.join(root, side), str(self.port), side],
+		self.process = subprocess.Popen([os.environ.get("ZINSYNC_TESTPY", INTERPRETER), os.path.join(HERE, "serve.py"), os.path.join(root, side), str(self.port), side, *more],
 			stdout=self.log, stderr=self.log)
 		self.site = f"http://127.0.0.1:{self.port}"
 		self.base = f"{self.site}/{base}"
@@ -214,23 +214,25 @@ class Between(http.server.ThreadingHTTPServer):
 		threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
-class Transfers(unittest.TestCase):
-	"""Push, pull and undo between two Zopes, through the pages and with a bad connection."""
+class Pair(unittest.TestCase):
+	"""Two paired Zopes with a connection that tests can disturb, and what a person does in their pages."""
+
+	more = ()
 
 	@classmethod
 	def setUpClass(cls):
 		cls.root = tempfile.mkdtemp(prefix="zinsync-test-")
 		cls.addClassCleanup(shutil.rmtree, cls.root, True)
-		cls.one = Server("one", cls.root, "area")
+		cls.one = Server("one", cls.root, "area", *cls.more)
 		cls.addClassCleanup(cls.one.stop)
-		cls.two = Server("two", cls.root, "deep/er")
+		cls.two = Server("two", cls.root, "deep/er", *cls.more)
 		cls.addClassCleanup(cls.two.stop)
 		cls.one.wait()
 		cls.two.wait()
 		cls.between = Between(cls.two.site)
 		cls.addClassCleanup(cls.between.server_close)
 		cls.addClassCleanup(cls.between.shutdown)
-		address = f"http://127.0.0.1:{cls.between.server_port}/deep/er/zinsync"
+		cls.address = address = f"http://127.0.0.1:{cls.between.server_port}/deep/er/zinsync"
 		page = cls.one.form("manage_addServer", title="Two", address=address, allow_http="1")
 		code = re.search(r"zinsync1-[\w-]+", page).group()
 		cls.two.form("manage_addServer", title="One", pairing_code=code)         # can't reach the first one
@@ -252,9 +254,9 @@ class Transfers(unittest.TestCase):
 	def view(self, server, path):
 		return server.open(f"{server.base}/{path}")
 
-	def prepare(self, direction, *paths, mode="update"):
+	def prepare(self, direction, *paths, mode="update", complete=()):
 		token = re.search(r'name="_authenticator" value="(\w+)"', self.one.page("manage_servers")).group(1)
-		fields = [("_authenticator", token), ("server", "two"), ("direction", direction), ("mode", mode), *(("paths:list", p) for p in paths)]
+		fields = [("_authenticator", token), ("server", "two"), ("direction", direction), ("mode", mode), *(("paths:list", p) for p in paths), *(("complete:list", p) for p in complete)]
 		page = self.one.open(f"{self.one.url}/manage_prepare", fields)
 		found = re.search(r'name="job" value="(\w+)"', page)
 		return page, found and found.group(1)
@@ -273,6 +275,24 @@ class Transfers(unittest.TestCase):
 		page = server.form("manage_prepareRestore", entry=number)
 		job = re.search(r'name="job" value="(\w+)"', page).group(1)
 		return page, self.run_job(job, server, confirm_delete="1", confirm_conflict="1")
+
+	def waiting(self, path="news/page", complete=()):
+		"""Push an object, which then waits: (job here, job there)."""
+		_, job = self.prepare("push", path, complete=complete)
+		self.assertIn("approves them there", self.run_job(job, confirm_conflict="1"))
+		found = re.findall(r"manage_approval\?job=(\w+)", self.two.page("manage_approvals"))
+		self.assertEqual(len(found), 1)
+		return job, found[0]
+
+	def script(self, name, body):
+		"""Run a Python Script in the folder of the first server."""
+		self.one.open(f"{self.one.base}/manage_addProduct/PythonScripts/manage_addPythonScript", {"id": name})
+		self.one.open(f"{self.one.base}/{name}/ZPythonScriptHTML_editAction", {"title": "", "params": "", "body": body})
+		return self.view(self.one, name)
+
+
+class Transfers(Pair):
+	"""Push, pull and undo between two Zopes, through the pages and with a bad connection."""
 
 	def test_1_push_and_undo(self):
 		self.edit(self.one, "news/page", "pushed text")
@@ -392,14 +412,6 @@ class Transfers(unittest.TestCase):
 		self.assertIn("news/stays", self.status())
 		self.rights()
 
-	def waiting(self):
-		"""Push news/page, which then waits: (job here, job there)."""
-		_, job = self.prepare("push", "news/page")
-		self.assertIn("approves them there", self.run_job(job, confirm_conflict="1"))
-		found = re.findall(r"manage_approval\?job=(\w+)", self.two.page("manage_approvals"))
-		self.assertEqual(len(found), 1)
-		return job, found[0]
-
 	def test_8_approval(self):
 		self.rights(needs_approval="1")
 		self.edit(self.one, "news/page", "needs <b>approval</b>")
@@ -439,12 +451,6 @@ class Transfers(unittest.TestCase):
 		self.two.form("manage_decide", job=there, decision="refuse")
 		self.rights()
 
-	def script(self, name, body):
-		"""Run a Python Script in the folder of the first server."""
-		self.one.open(f"{self.one.base}/manage_addProduct/PythonScripts/manage_addPythonScript", {"id": name})
-		self.one.open(f"{self.one.base}/{name}/ZPythonScriptHTML_editAction", {"title": "", "params": "", "body": body})
-		return self.view(self.one, name)
-
 	def test_9_scripts(self):
 		self.edit(self.one, "news/page", "sent by a script")
 		self.assertIn("news/page", self.script("looks", "return [r['path'] for r in container.zinsync.compare('Two')]"))
@@ -466,6 +472,85 @@ class Transfers(unittest.TestCase):
 		self.one.form("manage_cancelTransfer", job=job)
 		self.assertIn("expired", self.one.page("manage_transfer", job=job))
 		self.assertEqual(self.status()["news/page"], "Changed here")
+
+
+class OtherProducts(Pair):
+	"""Types without a handler: one is made in the Handlers tab, sent to the other server and accepted there; the rest is copied completely."""
+
+	more = ("others",)
+	THING, VAULT = "Products.Other.thing.Thing", "Products.Other.thing.Vault"
+
+	def test_1_handlers(self):
+		page, job = self.prepare("push", "other/item")
+		self.assertIn("Handlers tab", page)
+		page = self.one.page("manage_handlers")
+		self.assertIn("Other Thing", page)
+		self.assertIn("Make a handler", page)
+		page = self.one.page("manage_handler", type=self.THING)
+		self.assertNotIn("made for item", page)
+		self.assertRegex(page, r'name="value__token"[^>]*>(?s:.*?)<option value="never" selected')
+		self.assertIn("every copy is equal", self.one.form("manage_saveHandler", type=self.THING, only_try="1"))
+		self.assertNotIn("Made here", self.one.page("manage_handlers"))
+		self.assertIn("saved", self.one.form("manage_saveHandler", type=self.THING))
+		self.assertIn("Made here", self.one.page("manage_handlers"))
+		page, job = self.prepare("push", "other/item")          # not known there yet
+		self.assertIsNone(job and re.search("1 added", page))
+		self.assertIn("1 wait there", self.one.form("manage_sendHandlers", server="two"))
+		page = self.two.page("manage_handlers")
+		self.assertIn("Look and save", page)
+		number = re.search(r'name="offer" value="([^"]+)"', page).group(1)
+		self.assertIn("Sent by One", self.two.page("manage_handler", offer=number))
+		self.assertIn("saved", self.two.form("manage_saveHandler", offer=number))
+		self.assertNotIn("Look and save", self.two.page("manage_handlers"))
+		self.assertIn("1 are known", self.one.form("manage_sendHandlers", server="two"))
+		self.assertIn("1 are known", self.one.form("manage_getHandlers", server="two"))
+		page, job = self.prepare("push", "other/item")
+		self.assertIn("1 added", page)
+		self.assertIn("Done", self.run_job(job))
+		self.assertEqual({k: v for k, v in self.status().items() if k.startswith("other")}, {"other/box": "Only here", "other/strict": "Only here", "other/vault": "Only here"})
+		self.assertIn("Done", self.undo(self.two)[1])
+		self.assertIn("other/item", self.status())
+
+	def test_2_complete_copies(self):
+		page, job = self.prepare("push", "other/vault")
+		self.assertIn('name="complete:list" value="other/vault"', page)
+		page, job = self.prepare("push", "other/vault", complete=["other/vault"])
+		self.assertIn("doesn't accept complete copies", html.unescape(page))
+		self.rights(may_whole="1")
+		page, job = self.prepare("push", "other/vault", complete=["other/vault"])
+		self.assertIn("Add completely", page)
+		self.assertIn("passwords, keys and logs", page)
+		self.assertIn("Done", self.run_job(job))
+		self.assertNotIn("other/vault", self.status())
+		self.assertIn("Done", self.undo(self.two)[1])
+		self.assertIn("other/vault", self.status())
+		self.rights()
+
+	def test_3_complete_copies_with_approval_and_back(self):
+		self.rights(may_whole="1", needs_approval="1")
+		job, there = self.waiting("other/vault", complete=["other/vault"])
+		self.assertIn("complete copy", self.two.page("manage_approval", job=there))
+		self.assertIn("Approved and done", self.two.form("manage_decide", job=there, decision="approve", confirm_conflict="1", confirm_delete="1"))
+		self.assertIn("Done", self.one.form("manage_runTransfer", job=job))
+		self.rights()
+		self.one.open(f"{self.one.base}/other/manage_delObjects", {"ids:list": "vault"})
+		page, _ = self.prepare("pull", "other/vault", complete=["other/vault"])
+		self.assertIn("doesn't accept complete copies", html.unescape(page))
+		self.one.form("manage_editServer", server="two", title="Two", address=self.address, allow_http="1", enabled="1", may_whole="1")
+		page, job = self.prepare("pull", "other/vault", complete=["other/vault"])
+		self.assertIn("Add completely", page)
+		self.assertIn("hand out complete copies", html.unescape(self.run_job(job)))          # the other server must allow it too
+		self.rights(may_whole="1")
+		page, job = self.prepare("pull", "other/vault", complete=["other/vault"])
+		self.assertIn("Done", self.run_job(job))
+		self.assertNotIn("other/vault", self.status())
+
+	def test_4_scripts(self):
+		self.rights(may_whole="1")
+		body = "z = container.zinsync\np = z.plan('two', 'other/strict', complete='other/strict')\nreturn z.run(p)['state']"
+		self.assertIn("done", self.script("whole", body))
+		self.assertNotIn("other/strict", self.status())
+		self.rights()
 
 
 class OtherAnswers(unittest.TestCase):

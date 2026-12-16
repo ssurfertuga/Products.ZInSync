@@ -48,7 +48,7 @@ class Plain(unittest.TestCase):
 		self.assertNotEqual(plain(DateTime("2026/01/01")), plain(DateTime("2026/01/02")))
 		fingerprint(plain("\udce9"))
 		with self.assertRaises(CannotCompare):
-			plain(iter([]))
+			plain(x for x in ())
 		deep = []
 		for _ in range(500):
 			deep = [deep]
@@ -172,7 +172,7 @@ class Objects(ZopeTestCase.ZopeTestCase):
 		self.two.thing.value = 2
 		self.assertEqual(get(), compare.UNKNOWN)
 		self.assertEqual([r["here"] for r in source.differences(source.details(self.one, "thing", b"k"), source.details(self.two, "thing", b"k"))], ["(not shown)"])
-		self.one.thing.value = self.two.thing.value = iter([])
+		self.one.thing.value = self.two.thing.value = (x for x in ())
 		self.assertEqual(get(), compare.UNKNOWN)
 
 	def test_failing_handler_is_unknown(self):

@@ -4,7 +4,7 @@ A Zope product that compares objects between Zope servers and copies them from o
 ZMI or from code. Place a **ZInSync** object in each Zope, pair the two, and it shows what is the same, what
 differs and on which side it changed. Then push or pull what you choose, with a preview and a backup.
 
-Status: all steps of section 13 are built; this is the release candidate. The product makes no assumptions about any server, hosting or workflow.
+Status: all steps of section 13 are built; released as 1.0.0. The product makes no assumptions about any server, hosting or workflow.
 The decisions taken are in section 14.
 
 It takes up the idea of ZSyncer (2001–2013, Andy McKay, Paul M. Winkler, Chris Withers and contributors). It is
@@ -96,12 +96,27 @@ Folder, Folder (Ordered), BTreeFolder2, DTML Method, DTML Document, Python Scrip
 Z SQL Method, External Method (the object only, not its file on disk).
 
 Never transferred by default: user folders, ZInSync objects, database connections and mail hosts. They hold
-passwords or settings of one server. The last two take part if the settings of both servers allow it; user folders and ZInSync objects never.
+passwords or settings of one server. All but user folders take part if the settings of both servers allow it. A ZInSync object then travels without servers, keys and history, and never
+the one at work.
 
 ### 3.5 Diff
 
 Text types show a line diff; files and images show size, dimensions and checksum; properties and permissions show old and new values.
 Values of properties whose name suggests a secret (password, secret, token, key) are masked: only "differs" is shown.
+
+### 3.6 Types without a handler
+
+In this order: the handler of the product; one made in the Handlers tab; a complete copy (4.6).
+
+A handler made in the tab is a **description**: the class, for each attribute *always*, *new* or *never*, which texts are shown line by line, and the classes of the same product whose
+objects are part of it. It is data, so it needs no restart and can be sent to the other server, where it waits until someone saves it there.
+
+- Only classes that are already loaded, belong to an installed product and make Zope objects can be described. Users' folders never.
+- Inner classes must belong to the same product as the type.
+- It is saved only if a copy of each object found, made in memory, has equal content.
+- An attribute missing in the description makes the type "unknown" and names it, so nothing is forgotten silently.
+- The fingerprint starts with a mark of what is left out. Two servers with different descriptions see "unknown", not "different". A baseline made with another description isn't used.
+- A new object is made by its own constructor if an id is enough for it, so values that are never copied get a fresh start.
 
 ---
 
@@ -161,7 +176,22 @@ A package holds for each object its path, the name of its type and its attribute
 server makes a new, empty object of a type **its own handlers name** and fills in the values. Compiled code is never sent: scripts are compiled
 on the receiving server with Zope's restrictions.
 
-The price: only types with a handler can be copied, and only attributes that are plain values. Anything else is named in the preview or stops the transfer.
+BTrees, counters, blobs and the inner objects a handler names are written as their contents and built anew at the destination. Links inside one object stay links.
+
+The price: only types with a handler can be copied like this. Anything else is named in the preview or stops the transfer.
+
+### 4.6 Complete copies
+
+The stored records of one object and all it holds, as the database has them. That is a pickle, with the risk named in 4.5, so:
+
+- The receiving server must have allowed it for that peer; for a pull the sending server too, because such a copy has the keys a handler would keep back. Both accounts must be Managers. It is chosen for each object each time.
+- It is read by an own unpickler. It finds only classes that are loaded already, and only persistent classes, harmless parts of Zope, and classes of the products whose objects are in the copy.
+  No function can be named. The class of the object must be the one the preview showed.
+- Scripts in it are compiled anew.
+- Refused: links to a folder it is in or to an object beside it, broken objects, and (except in backups) users, connections and ZInSync objects. The receiving server checks what
+  arrived once more, also against the types the peer may change. Owners and local roles inside are removed.
+
+Backups of objects that a handler can't copy completely are made the same way. They never leave the server.
 
 ---
 
@@ -192,6 +222,7 @@ account that has roles they don't have themselves, and the base is always the fo
 | ZInSync: Transfer | Manager | Push, pull, restore |
 | ZInSync: Manage peers | Manager | Peers, keys, settings |
 | ZInSync: Approve | Manager | Approve or refuse waiting transfers |
+| ZInSync: Manage handlers | Manager | Make, accept, send and remove handlers |
 
 Whoever can change a peer's key or rights can act as its account, so that needs the roles of that account too.
 
@@ -211,7 +242,7 @@ those of the approver, and everything is checked again.
 
 ### 5.4 Checking what is received
 
-- A type is looked up only among the handlers of the receiving server. No other name can make Python load anything.
+- A type is looked up only among the handlers of the receiving server; complete copies have their own rules (4.6). No other name can make Python load anything.
 - Attribute names that would replace a method, change its protection, or belong to the database, ownership or local roles, are refused.
 - Ids must be valid for Zope; `acl_users` and names starting with an underscore are refused. Nothing inside an excluded object can be named.
 - A folder that contains a user folder, a database connection, a mail host, a ZInSync object or a type without handler is not deleted.
@@ -231,7 +262,7 @@ purpose. Zope restricts what those may do by their owner. Pair only with servers
 ## 6. Protocol
 
 HTTPS POST to one entry point, `<ZInSync URL>/rpc`; the operation is a signed header. JSON for questions and answers. Nothing
-received is ever unpickled, and no operation can name a method to call.
+received is unpickled except complete copies (4.6), and no operation can name a method to call. Protocol version 2 since 1.0.0.
 
 | Operation | Purpose |
 |---|---|
@@ -243,6 +274,7 @@ received is ever unpickled, and no operation can name a method to call.
 | `apply` | Make the changes of a plan whose parts have all arrived. Repeating it returns the first result |
 | `state` | State of a plan, asked when an answer was lost |
 | `cancel` | Drop a plan and its parts |
+| `handlers`, `offer` | Ask for the handlers made there; send those made here, which then wait |
 | `export`, `fetch` | Make a package of objects to be pulled, and send a part of it |
 
 ---
@@ -256,7 +288,8 @@ received is ever unpickled, and no operation can name a method to call.
 4. **Peers:** add, pair, test the connection, set what is allowed.
 5. **Approval:** waiting transfers of other servers with their differences; approve or refuse.
 6. **History:** who, when, what, result; restore.
-7. **Settings** and Zope's usual Security tab.
+7. **Handlers:** types found, where their handler comes from, making one, sending and accepting.
+8. **Settings** and Zope's usual Security tab.
 
 Long transfers run in steps from the page, with progress, so no request stays open for minutes. Pages use
 the ZMI's own Bootstrap and load nothing from other hosts. They work by keyboard. ZInSync does not patch tabs into other products' pages, as ZSyncer did.
@@ -290,7 +323,9 @@ class MyTypeHandler(TypeHandler):
 
 Attributes a handler doesn't mention are still compared, so one that is forgotten can't hide a difference.
 
-A handler is Python installed by the administrator; it can't be added through the web. One that fails makes its type "unknown" and is logged, without breaking the comparison.
+`own` names values of one server, `only_new` values a new copy starts with, `inner` classes whose objects are part of the type.
+
+A handler like this is Python installed by the administrator; through the web only descriptions can be made (3.6). One that fails makes its type "unknown" and is logged, without breaking the comparison.
 
 ---
 
@@ -311,6 +346,9 @@ Products.ZInSync/
 		content.py           plain values and fingerprints
 		source.py            details and differences of one object
 		handlers/            type handlers
+		described.py         handlers made in the Handlers tab
+		handler_pages.py     that tab
+		whole.py             complete copies
 		transfer.py          what changes, checks, applying, undoing
 		package.py, wire.py  packages of plain values
 		jobs.py              transfers step by step, history, backups
@@ -360,7 +398,7 @@ Before publishing: check the name for trademarks, and check again that it is fre
 | 1. Compare (built: 1.0.0a1) | Fingerprints, handlers, pairing, Compare page and diff. Changes nothing on any server, so useful and safe on its own |
 | 2. Push and pull (built: 1.0.0a2) | Plans, parts, packages, backups, undo, history |
 | 3. Finish (built: 1.0.0b1) | Approval by a second person, limits by type, database connections and mail hosts if allowed, developer methods (section 8), documentation, security review |
-| 4. Release candidate (built: 1.0.0rc1) | Published as a release candidate; users who install it report problems |
+| 4. Release candidate (1.0.0rc1), then 1.0.0 | Published; users who install it report problems |
 
 Each step ends with all tests passing.
 

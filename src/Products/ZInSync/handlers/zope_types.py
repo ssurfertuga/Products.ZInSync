@@ -185,8 +185,20 @@ class MailHostHandler(TypeHandler):
 	change_permission = "Change configuration"
 
 
+class ZInSyncHandler(TypeHandler):
+	"""Only if the administrator allows it, and never the object at work. A copy starts without servers."""
+
+	classes = ("Products.ZInSync.zinsync.ZInSync",)
+	labels = {"title": "title", "timeout": "waiting time", "max_objects": "largest comparison"}
+	own = (
+		"_server_id", "_form_key", "_peers", "_baselines", "_baseline_version", "_jobs", "_history", "_own_handlers", "_offers", "_schema_version",
+		"base_path", "connections", "zinsyncs",          # they decide what other servers can reach
+	)
+	change_permission = "ZInSync: Manage peers"
+
+
 HANDLERS = (
 	FolderHandler, OrderedFolderHandler, BTreeFolderHandler, DTMLHandler, DTMLDocumentHandler, PythonScriptHandler,
 	PageTemplateHandler, FileHandler, SQLHandler, ExternalMethodHandler,
-	ConnectionHandler, SQLAlchemyHandler, MailHostHandler,
+	ConnectionHandler, SQLAlchemyHandler, MailHostHandler, ZInSyncHandler,
 )

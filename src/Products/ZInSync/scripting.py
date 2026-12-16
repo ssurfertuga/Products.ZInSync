@@ -26,8 +26,8 @@ class Scripting:
 	def _plan_of(self, job):
 		return {
 			"id": job.id,
-			"changes": [{"path": a["path"], "action": a["action"], "type": a.get("type", ""), "conflict": bool(a.get("conflict"))} for a in job.actions],
-			"skipped": [dict(s) for s in job.skipped],
+			"changes": [{"path": a["path"], "action": a["action"], "type": a.get("type", ""), "conflict": bool(a.get("conflict")), "complete": bool(a.get("whole"))} for a in job.actions],
+			"skipped": [{"path": s["path"], "note": s["note"]} for s in job.skipped],
 			"deletes": any(a["action"] in transfer.DANGEROUS for a in job.actions),
 			"overwrites": any(a.get("conflict") for a in job.actions),
 			"needs_approval": job.needs_approval,
@@ -46,11 +46,11 @@ class Scripting:
 
 	security.declareProtected(permissions.TRANSFER, "plan")
 
-	def plan(self, server, paths, direction="push", mode=transfer.MERGE):
-		# what copying would change; changes nothing
+	def plan(self, server, paths, direction="push", mode=transfer.MERGE, complete=()):
+		# what copying would change; changes nothing. complete: paths to copy as they are stored, for types without a handler
 		self._upgrade()
 		paths = [paths] if isinstance(paths, str) else list(paths)
-		return self._plan_of(self.start_transfer(self._named_peer(server), direction, paths, mode))
+		return self._plan_of(self.start_transfer(self._named_peer(server), direction, paths, mode, [complete] if isinstance(complete, str) else list(complete)))
 
 	security.declareProtected(permissions.TRANSFER, "plan_undo")
 

@@ -84,7 +84,8 @@
 						<label><input type="checkbox" name="may_read" value="1"<dtml-if p_may_read> checked</dtml-if>> Read: compare its objects with the ones here, and see their content</label><br>
 						<label><input type="checkbox" name="may_copy" value="1"<dtml-if p_may_copy> checked</dtml-if>> Copy objects from here, with everything in them (also values that Compare hides, such as passwords in properties)</label><br>
 						<label><input type="checkbox" name="may_write" value="1"<dtml-if p_may_write> checked</dtml-if>> Change: add and update objects here (scripts and templates too, so only for a server you trust)</label><br>
-						<label><input type="checkbox" name="may_delete" value="1"<dtml-if p_may_delete> checked</dtml-if>> Delete objects here, or replace them by another type</label><br>
+						<label><input type="checkbox" name="may_delete" value="1"<dtml-if p_may_delete> checked</dtml-if>> Delete objects here, or replace them completely</label><br>
+						<label><input type="checkbox" name="may_whole" value="1"<dtml-if p_may_whole> checked</dtml-if>> Complete copies, in both directions: objects exactly as they are stored, for types without a handler (only with a server you trust completely: such a copy brings passwords, keys and logs along, and one that arrives could run any code here)</label><br>
 						<label><input type="checkbox" name="needs_approval" value="1"<dtml-if p_approval> checked</dtml-if>> Its changes wait in the Approval tab until someone here approves them</label>
 					</div>
 				</div>

@@ -3,7 +3,7 @@
 Compares folders between Zope servers **by content**: what differs, on which side it changed, and the lines that differ. Then copies what you choose
 from one to the other, with a preview before and an undo after.
 
-This is a release candidate: try it on test servers first.
+Every transfer can be undone, but keep backups of your database, and try it on a test server first, as with any tool that changes data.
 
 - [Installing](https://github.com/ssurfertuga/Products.ZInSync/blob/main/docs/installation.md), also behind nginx or Apache
 - [Using it](https://github.com/ssurfertuga/Products.ZInSync/blob/main/docs/guide.md)
@@ -35,8 +35,19 @@ When two objects have once been seen equal, ZInSync can later say which side cha
 which is the only thing a comparison writes.
 
 Supported: Folder, Folder (Ordered), BTreeFolder2, DTML Method, DTML Document, Script (Python), Page Template, File, Image, Z SQL Method and
-External Method (the object, not its file on disk). Other types are "same" when equal and "unknown" otherwise. User folders and
-ZInSync objects are never compared; database connections and mail hosts only if both administrators allow it.
+External Method (the object, not its file on disk). User folders are never compared; database connections, mail hosts and other ZInSync objects only if both
+administrators allow it.
+
+## Objects of other products
+
+ZInSync needs a **handler** for each type: it says which values are copied and which belong to one server. There are three ways, in this order:
+
+1. The product brings its handler. Nothing is to do.
+2. You make one in the *Handlers* tab, without programming: ZInSync reads the objects you have and lists their values, and you choose for each whether it is always
+   copied, only with a new object, or never. A test copy must be equal before it is saved. The other server can get it with one button.
+3. As a last resort an object is copied completely, as it is stored, with everything in it. The receiving server must allow that, and it is asked for each time.
+
+What stays impossible: types whose product is not on both servers, data a product keeps outside Zope's database, and objects that are tied to others elsewhere in the database.
 
 ## Copying
 
@@ -51,16 +62,19 @@ ZInSync objects are never compared; database connections and mail hosts only if 
 
 - Every request and answer is signed with the key from the pairing code. No Zope password is sent or stored.
 - HTTPS is required, unless plain HTTP is allowed for a server. Signatures protect against changes, not against reading along.
-- No Python pickles are exchanged: objects travel as plain values, and scripts are compiled anew by the receiving server.
+- Objects travel as plain values, not as Python pickles, and scripts are compiled anew by the receiving server.
+- Complete copies are the exception: they are pickles. They are off until you allow them for a server (to fetch one, on both servers), need a Manager on both sides, and are read with a short list of
+  allowed classes. Still, allow them only for a server you trust completely.
 - A server that may change objects can send scripts and templates, which are code. Allow that only for servers you trust.
 - A read-only server may still guess weak passwords in what it compares: fingerprints of equal content are equal. Let only servers you trust read.
 - If a front-end server asks for a login, let requests to `…/<ZInSync id>/rpc` through: ZInSync checks them itself.
 - An export (`.zexp`) of a ZInSync object contains its keys.
 - Everyone with the permission "ZInSync: Compare" sees what the paired server allows this server to read.
 
-## Other products' types
+## For authors of products
 
-A package can describe its own types: an entry point in the group `zinsync.types` names a subclass of `Products.ZInSync.handlers.TypeHandler`.
+A package can bring the handlers for its own types: an entry point in the group `zinsync.types` names a subclass of `Products.ZInSync.handlers.TypeHandler`.
+See [For developers](https://github.com/ssurfertuga/Products.ZInSync/blob/main/docs/developers.md).
 
 ## Reporting a problem
 

@@ -21,15 +21,17 @@ from ZPublisher import zpublish
 
 from Products.ZInSync import client
 from Products.ZInSync import compare
+from Products.ZInSync import handlers
 from Products.ZInSync import rpc
 from Products.ZInSync import signing
 from Products.ZInSync import source
 from Products.ZInSync.content import ENCODING_VERSION
+from Products.ZInSync.handler_pages import HandlerPages
 from Products.ZInSync.jobs import Jobs
 from Products.ZInSync.scripting import Scripting
 from Products.ZInSync.zmi import ManagementPages
 
-SCHEMA_VERSION = 2             # 2: _jobs, _history
+SCHEMA_VERSION = 3             # 2: _jobs, _history; 3: _own_handlers, _offers
 DEFAULT_ID = "zinsync"
 SLOW = 180                     # seconds to wait at least while the other server checks or applies a transfer
 
@@ -75,7 +77,7 @@ def clean_entry(raw, parts):
 	return entry
 
 
-class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
+class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 	"""Compares the folder it is placed in with the same folder on other Zope servers, and copies between them."""
 
 	meta_type = "ZInSync"
@@ -88,6 +90,7 @@ class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
 	timeout = 30
 	max_objects = 20000
 	connections = False          # also compare and copy database connections and mail hosts
+	zinsyncs = False             # also compare and copy other ZInSync objects, without their servers and keys
 	_schema_version = 0
 
 	manage_options = (
@@ -95,6 +98,7 @@ class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
 		{"label": "Approval", "action": "manage_approvals"},
 		{"label": "History", "action": "manage_history"},
 		{"label": "Servers", "action": "manage_servers"},
+		{"label": "Handlers", "action": "manage_handlers"},
 		{"label": "Settings", "action": "manage_settings"},
 	) + SimpleItem.manage_options + (
 		{"label": "About", "action": "manage_about"},
@@ -115,7 +119,7 @@ class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
 		"""Bring an object made by an older version up to date. Cheap when there is nothing to do."""
 		if self._schema_version >= SCHEMA_VERSION:
 			return
-		for name, kind in (("_jobs", OOBTree), ("_history", LOBTree)):
+		for name, kind in (("_jobs", OOBTree), ("_history", LOBTree), ("_own_handlers", OOBTree), ("_offers", OOBTree)):
 			if name not in self.__dict__:
 				setattr(self, name, kind())
 		self._schema_version = SCHEMA_VERSION
@@ -135,6 +139,7 @@ class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
 		self._baselines = OOBTree()
 		self._jobs = OOBTree()
 		self._history = LOBTree()
+		self._offers = OOBTree()
 
 	@security.protected(view_management_screens)
 	@zpublish
@@ -246,6 +251,7 @@ class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
 		if count > int(self.max_objects):
 			raise client.PeerError(f"more than {self.max_objects} objects: choose a folder further down, or raise the limit in Settings")
 
+	@handlers.in_context
 	def compare_with(self, peer, path="", recursive=True):
 		"""Rows of compare.compare() for everything below path."""
 		path = "/".join(compare.split_path(path))
@@ -283,6 +289,7 @@ class ZInSync(ManagementPages, Scripting, Jobs, SimpleItem):
 				if known.get(row["path"]) != here["fingerprint"]:
 					known[row["path"]] = here["fingerprint"]
 
+	@handlers.in_context
 	def differences_with(self, peer, path):
 		"""(details here, details there); {} for a side where the object doesn't exist."""
 		path = "/".join(compare.split_path(path))

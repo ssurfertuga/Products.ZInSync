@@ -5,6 +5,9 @@ is ever called "same" because a handler overlooked it.
 """
 
 import logging
+import threading
+from contextlib import contextmanager
+from functools import wraps
 from importlib import import_module
 from importlib import metadata
 
@@ -18,10 +21,13 @@ from Products.ZInSync.content import clean_state
 from Products.ZInSync.content import fingerprint
 from Products.ZInSync.content import plain
 from Products.ZInSync.wire import CannotCopy
+from Products.ZInSync.wire import decode
 from Products.ZInSync.wire import encode
+from Products.ZInSync.wire import loaded_class
 
 LOG = logging.getLogger("Products.ZInSync")
 GROUP = "zinsync.types"
+NO_HANDLER = "there is no handler for this type, so it can be compared but not copied. Make one in the Handlers tab"
 
 # Never content: identity, ownership, locks and caches. Local roles are reported on their own.
 IGNORED = frozenset((
@@ -45,13 +51,19 @@ class TypeHandler:
 	"""Base of all handlers.
 
 	classes: full class names it describes. labels: attribute -> name shown to people. ignored: attributes that are
-	derived or belong to one server. text: labels of source text shown as a line diff. exact: True when every
-	difference found is a real one; False reports "unknown" instead of "different".
+	derived from others. own: attributes that belong to one server: never compared or copied, but kept in backups. only_new: attributes
+	a new copy starts with; after that each server has its own. inner: full names of classes whose objects are stored as part of this one.
+	text: labels of source text shown as a line diff. exact: True when every difference found is a real one; False reports "unknown" instead of "different".
 	"""
 
 	classes = ()
 	labels = {}
 	ignored = ()
+	own = ()
+	only_new = ()
+	inner = ()
+	method = ""                 # how fingerprints are made, if it can differ between servers
+	extra_label = "bindings"    # for people: what pack_extra() holds
 	text = ()
 	exact = True
 	folder = False
@@ -72,12 +84,19 @@ class TypeHandler:
 
 	def content(self, obj):
 		"""{label: plain value} of everything that counts."""
+		result, state = self.parts(obj)
+		for name, value in state.items():
+			result[self.labels.get(name, f"attribute {name}")] = plain(value)
+		return result
+
+	def parts(self, obj):
+		"""({label: plain value} of properties, permissions and extras, {attribute: value} of the rest)."""
 		base = aq_base(obj)
 		state = base.__getstate__()
 		if not isinstance(state, dict):
 			raise CannotCompare("its stored state is not a dictionary")
 		state = clean_state(state)
-		for name in (*IGNORED, *self.ignored):
+		for name in (*IGNORED, *self.ignored, *self.own, *self.only_new):
 			state.pop(name, None)
 		if self.folder:
 			for name in ("_objects", *self.children(base)):
@@ -86,31 +105,39 @@ class TypeHandler:
 		self._properties(base, state, result)
 		self._permissions(state, result)
 		result.update(self.extra(base, state))
-		for name, value in state.items():
+		for name, value in list(state.items()):
 			default = getattr(type(base), name, _MISSING)
 			if default is not _MISSING and type(default) is type(value) and default == value:
-				continue            # stored, but the same as not stored
-			result[self.labels.get(name, f"attribute {name}")] = plain(value)
-		return result
+				del state[name]            # stored, but the same as not stored
+		return result, state
 
 	# Copying (DESIGN.md, section 4.5)
 
-	def kept(self, obj):
+	def kept(self, obj, adding=False):
 		"""Attributes that a copy never carries and an update leaves alone."""
-		names = {*IGNORED, *self.ignored} - {"_properties"}
+		names = {*IGNORED, *self.ignored, *self.own} - {"_properties"}
+		if not adding:
+			names.update(self.only_new)
 		if self.folder:
 			names.update(("_objects", *self.children(aq_base(obj))))
 		return names
 
-	def pack(self, obj):
-		"""{attribute: encoded value} of everything that is copied."""
+	def needs_whole(self, obj):
+		"""True when a backup must be a complete copy, because pack() leaves something out that can't be made again."""
+		return any(name in aq_base(obj).__getstate__() for name in self.own)
+
+	def unpack(self, value):
+		return decode(value, self.inner)
+
+	def pack(self, obj, adding=False):
+		"""{attribute: encoded value} of everything that is copied. adding: for a new object."""
 		base = aq_base(obj)
-		kept = self.kept(base)
+		kept = self.kept(base, adding)
 		result = {}
 		for name, value in clean_state(base.__getstate__()).items():
 			if name not in kept:
 				try:
-					result[name] = encode(value)
+					result[name] = encode(value, self.inner)
 				except CannotCopy as exc:
 					raise CannotCopy(f"its attribute {name} can't be copied: {exc}") from None
 		return result
@@ -160,9 +187,13 @@ class GenericHandler(TypeHandler):
 	"""Any type without its own handler: equal content is "same", anything else is "unknown"."""
 
 	exact = False
+	method = "?"
 
 	def __init__(self, folder=False):
 		self.folder = folder
+
+	def needs_whole(self, obj):
+		return True
 
 
 class BrokenObject(CannotCompare):
@@ -192,11 +223,57 @@ def registry():
 	return _registry
 
 
+# The handlers made in the Handlers tab belong to one ZInSync object. It names itself here while it works.
+
+_working = threading.local()
+
+
+@contextmanager
+def working_for(zinsync):
+	previous = getattr(_working, "zinsync", None), getattr(_working, "described", None)
+	_working.zinsync, _working.described = zinsync, None
+	try:
+		yield
+	finally:
+		_working.zinsync, _working.described = previous
+
+
+def in_context(method):
+	"""For methods of a ZInSync object that compare or copy."""
+	@wraps(method)
+	def wrapped(self, *args, **kw):
+		with working_for(self):
+			return method(self, *args, **kw)
+	return wrapped
+
+
+def zinsyncs_allowed():
+	"""The administrator's setting for ZInSync objects other than the one at work."""
+	return bool(getattr(getattr(_working, "zinsync", None), "zinsyncs", False))
+
+
+def described():
+	"""{full class name: handler} made in the Handlers tab."""
+	zinsync = getattr(_working, "zinsync", None)
+	if zinsync is None:
+		return {}
+	if _working.described is None:
+		_working.described = zinsync.own_handlers()
+	return _working.described
+
+
+def find(name):
+	"""The handler of a class, or None. One that comes with a product goes first."""
+	return registry().get(name) or described().get(name)
+
+
 def copy_handler(name):
 	"""(handler, class) for a full class name, only if a handler names it. CannotCopy otherwise: no other class is ever looked up."""
-	handler = registry().get(name)
+	handler = find(name)
 	if handler is None:
-		raise CannotCopy("there is no handler for this type, so it can be compared but not copied")
+		raise CannotCopy(NO_HANDLER)
+	if name not in registry():
+		return handler, loaded_class(name)
 	module, _, attribute = name.rpartition(".")
 	try:
 		return handler, getattr(import_module(module), attribute)
@@ -210,7 +287,7 @@ def is_folder(obj):
 
 
 def handler_for(obj):
-	handler = registry().get(class_name(obj))
+	handler = find(class_name(obj))
 	if handler is None:
 		return GenericHandler(is_folder(obj))
 	return handler
@@ -219,7 +296,7 @@ def handler_for(obj):
 def copyable_types():
 	"""[(full class name, name shown to people)] of what can be copied on this server, sorted by name."""
 	result = []
-	for name in registry():
+	for name in {**described(), **registry()}:
 		try:
 			_, cls = copy_handler(name)
 		except CannotCopy:
@@ -230,11 +307,13 @@ def copyable_types():
 
 def excluded(obj, connections=False):
 	"""Why an object is listed but never compared, or "" if it is. connections: the administrator's setting for
-	database connections and mail hosts. User folders and ZInSync objects are always excluded."""
+	database connections and mail hosts. User folders and the ZInSync object at work are always excluded."""
 	base = aq_base(obj)
 	meta_type = str(getattr(base, "meta_type", "")).strip()
 	if meta_type == "ZInSync":
-		return "a ZInSync object belongs to one server"
+		me = aq_base(getattr(_working, "zinsync", None))
+		if me is None or not me.zinsyncs or me is base or me._p_oid is not None and me._p_oid == base._p_oid:
+			return "a ZInSync object belongs to one server"
 	if getattr(base, "isAUserFolder", 0) or getattr(base, "id", None) == "acl_users" or meta_type in ("User Folder", "Pluggable Auth Service"):
 		return "users belong to one server"
 	if connections:
@@ -261,7 +340,13 @@ def describe(obj):
 
 
 def object_fingerprint(obj, content):
-	return fingerprint([class_name(obj), content])
+	"""Starts with the method, if it can differ between servers: then two fingerprints say nothing about each other."""
+	method = handler_for(obj).method
+	return (f"{method}:" if method else "") + fingerprint([class_name(obj), content])
+
+
+def same_method(one, other):
+	return one.rpartition(":")[0] == other.rpartition(":")[0]
 
 
 def local_roles(obj):

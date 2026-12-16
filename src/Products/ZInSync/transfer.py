@@ -12,6 +12,7 @@ from Acquisition import aq_base
 from Acquisition import aq_inner
 from Acquisition import aq_parent
 from OFS.ObjectManager import bad_id
+from OFS.SimpleItem import Item
 from ZODB.POSException import ConflictError
 from zope.event import notify
 from zope.lifecycleevent import ObjectModifiedEvent
@@ -21,15 +22,18 @@ from Products.ZInSync import compare
 from Products.ZInSync import handlers
 from Products.ZInSync import package
 from Products.ZInSync import source
+from Products.ZInSync import whole
 from Products.ZInSync.content import CannotCompare
 from Products.ZInSync.content import class_name
 from Products.ZInSync.content import fingerprint
 from Products.ZInSync.wire import CannotCopy
 from Products.ZInSync.wire import decode
 from Products.ZInSync.wire import encode
+from Products.ZInSync.wire import loaded_class
 
 LOG = logging.getLogger("Products.ZInSync")
 ADD, UPDATE, SWAP, DELETE = "add", "update", "swap", "delete"
+WHOLE = "whole"
 SELF, MERGE, REPLACE = "self", "update", "replace"
 MODES = (MERGE, REPLACE, SELF)
 DANGEROUS = (DELETE, SWAP)
@@ -57,9 +61,10 @@ def top_paths(paths):
 	return sorted((p for p in chosen if not chosen & set(above(p))), key=key)
 
 
-def build(source, dest, mode, baselines, selected):
+def build(source, dest, mode, baselines, selected, complete=()):
 	"""(actions, skipped) that bring dest to source. source and dest are lists of entries of the selected objects and, except
-	for mode SELF, everything below them. skipped: [{"path", "note"}]."""
+	for mode SELF, everything below them. complete: paths to copy as they are stored, with everything in them.
+	skipped: [{"path", "note", "whole"}]; whole: a complete copy would be possible."""
 	s, d = ({e["path"]: e for e in side} for side in (source, dest))
 	actions, skipped = [], []
 	closed = {}                # path -> why nothing below it is copied ("" = already dealt with)
@@ -87,9 +92,18 @@ def build(source, dest, mode, baselines, selected):
 				closed[path] = ""
 			continue
 		status, note = compare.status_of(x, y, baselines.get(path)) if y else ("", "")
+		if path in complete:
+			closed[path] = ""
+			reason = next((e.get("excluded") or e.get("problem") or "it may not be read" for e in (x, y) if e and (e.get("excluded") or e.get("denied") or e.get("problem"))), "")
+			if reason:
+				skipped.append({"path": path, "note": reason})
+			elif status != compare.SAME or _marks_below(s, path) != _marks_below(d, path):
+				conflict = y and any(baselines.get(p, mark) != mark for p, mark in {path: y["fingerprint"], **_marks_below(d, path)}.items())
+				actions.append({**_action(SWAP if y else ADD, path, x, y, conflict), "whole": True})
+			continue
 		blocked = x.get("excluded") or x.get("problem") or ("it may not be read" if x.get("denied") else "")
 		if not blocked and not x.get("exact"):
-			blocked = "there is no handler for this type, so it can be compared but not copied" if status != compare.SAME else ""
+			blocked = handlers.NO_HANDLER if status != compare.SAME else ""
 		if not blocked and y:
 			blocked = y.get("excluded") or ("it may not be read on the receiving server" if y.get("denied") else "")
 			if status == compare.UNKNOWN:
@@ -97,7 +111,7 @@ def build(source, dest, mode, baselines, selected):
 		if blocked:
 			# what belongs to one server and exists on both needs no mention, unless someone chose it
 			if path in selected or y is None or not (x.get("excluded") and y.get("excluded")):
-				skipped.append({"path": path, "note": blocked})
+				skipped.append({"path": path, "note": blocked, "whole": _whole_possible(x, y)})
 			inside = y and x.get("folder") and y.get("folder") and not any(e.get("excluded") or e.get("denied") for e in (x, y))
 			if not inside or x["class"] != y["class"]:
 				closed[path] = blocked
@@ -111,6 +125,16 @@ def build(source, dest, mode, baselines, selected):
 			conflict = path in baselines and y["fingerprint"] != baselines[path]
 			actions.append(_action(UPDATE, path, x, y, conflict))
 	return actions, skipped
+
+
+def _marks_below(entries, path):
+	"""{path: fingerprint} of everything inside an object."""
+	return {p: e.get("fingerprint") for p, e in entries.items() if p.startswith(path + "/")}
+
+
+def _whole_possible(x, y):
+	"""Is it only the missing handler that stands in the way?"""
+	return bool(x.get("fingerprint")) and not x.get("exact") and not any(e and (e.get("excluded") or e.get("denied") or e.get("problem")) for e in (x, y))
 
 
 def _action(action, path, x, y, conflict):
@@ -130,6 +154,8 @@ def clean_action(raw):
 	if not isinstance(raw, dict) or raw.get("action") not in (ADD, UPDATE, SWAP, DELETE) or not isinstance(raw.get("path"), str):
 		raise TransferError("the received list of changes is not valid")
 	result = {"path": "/".join(key(raw["path"])), "action": raw["action"], "conflict": raw.get("conflict") is True}
+	if raw.get("whole") is True and raw["action"] in (ADD, SWAP):
+		result["whole"] = True
 	for name in ("class", "type", "source", "seen"):
 		if isinstance(raw.get(name), str):
 			result[name] = raw[name][:500]
@@ -153,14 +179,24 @@ def subtree(obj, parts, connections=False):
 		reason = "it may not be read"
 	if reason:
 		raise CannotCopy(f"{'/'.join(parts)}: {reason}")
-	try:
-		handlers.copy_handler(class_name(obj))
-	except CannotCopy as exc:
-		raise CannotCopy(f"{'/'.join(parts)}: {exc}") from None
 	yield "/".join(parts), obj
 	if handlers.is_folder(obj):
 		for name in sorted(str(i) for i in obj.objectIds()):
 			yield from subtree(obj._getOb(name), (*parts, name), connections)
+
+
+def units(obj, parts, connections=False):
+	"""(path, object, complete) of what a backup of obj consists of. A complete copy contains everything in the object."""
+	complete = False
+	try:
+		handler, _ = handlers.copy_handler(class_name(obj))
+		complete = handler.needs_whole(obj)
+	except CannotCopy:
+		complete = True
+	yield "/".join(parts), obj, complete
+	if not complete and handlers.is_folder(obj):
+		for name in sorted(str(i) for i in obj.objectIds()):
+			yield from units(obj._getOb(name), (*parts, name), connections)
 
 
 def tree_mark(obj, parts, connections=False):
@@ -171,19 +207,32 @@ def allowed(permission, obj):
 	return bool(getSecurityManager().checkPermission(permission, obj))
 
 
-def add_permission(cls):
-	"""The permission Zope asks for to add this type by hand."""
+def may_add(cls, place):
+	"""Like in the ZMI. Types that can't be added there by hand need a Manager."""
 	for info in getattr(Products, "meta_types", ()):
 		if str(info.get("name", "")).strip() == cls.meta_type.strip() and info.get("permission"):
-			return info["permission"]
-	raise CannotCopy("its product is not set up on the receiving server")
+			return allowed(info["permission"], place)
+	return is_manager(place)
+
+
+def is_manager(place):
+	return "Manager" in getSecurityManager().getUser().getRolesInContext(place)
+
+
+def whole_class(name):
+	"""The class of an object that arrives as a complete copy."""
+	cls = loaded_class(name)
+	if not issubclass(cls, Item) or getattr(cls, "isAUserFolder", 0) or not getattr(cls, "meta_type", None):
+		raise CannotCopy("this type can't be copied")
+	return cls
 
 
 class Rules:
 	"""What the receiving server allows. For a person working on it only Zope's permissions count, and the setting for connections."""
 
-	def __init__(self, peer=None, connections=False):
+	def __init__(self, peer=None, connections=False, whole=False):
 		self.connections = bool(connections)
+		self.whole = peer.may_whole if peer is not None else whole
 		self.types = set(peer.write_types) if peer is not None and peer.write_types is not None else None
 		self.delete = peer is None or peer.may_delete
 		self.paths = [key(p) for p in peer.write_paths] if peer is not None else []
@@ -233,10 +282,19 @@ def _check_one(base, action, parts, rules, added, removed):
 		raise CannotCopy(handlers.excluded(container, rules.connections))
 	place = container if container is not None else added.get(parent)
 	if kind in (ADD, SWAP, UPDATE):
-		handler, cls = handlers.copy_handler(action.get("class", ""))
+		if action.get("whole"):
+			if not rules.whole:
+				raise CannotCopy("the receiving server doesn't accept complete copies: allow them there, in the Servers tab, on the page of the sending server")
+			handler, cls = None, whole_class(action.get("class", ""))
+			if place is None or not is_manager(place):
+				raise CannotCopy("the account used on the receiving server must be a Manager for a complete copy")
+		else:
+			handler, cls = handlers.copy_handler(action.get("class", ""))
 		action["type"] = str(cls.meta_type).strip()           # never as the other server calls it
 		rules.check_type(action["class"], action["type"])
-		if handler.connection and not rules.connections:
+		if cls.meta_type == "ZInSync" and not handlers.zinsyncs_allowed():
+			raise CannotCopy("ZInSync objects are not allowed in the settings of the receiving server")
+		if handler is not None and handler.connection and not rules.connections:
 			raise CannotCopy("database connections and mail hosts are not allowed in the settings of the receiving server")
 	if kind in (ADD, SWAP):
 		name = parts[-1]
@@ -244,7 +302,7 @@ def _check_one(base, action, parts, rules, added, removed):
 			raise CannotCopy("this id is not allowed")
 		if not handlers.is_folder(place) and not fresh:
 			raise CannotCopy("it would be inside something that is not a folder")
-		if not allowed(add_permission(cls), place):
+		if not may_add(cls, place):
 			raise CannotCopy(f"the account used on the receiving server may not add objects of the type {cls.meta_type} there")
 	if kind == ADD:
 		if path in added:
@@ -314,33 +372,43 @@ def _check_lock(obj):
 
 # Packing
 
-def pack_object(writer, obj, path, keep=False):
-	"""Add one object, without what is inside it, to a package. keep: with owner and local roles, for backups."""
-	handler, _ = handlers.copy_handler(class_name(obj))
-	record = {"path": path, "class": class_name(obj), "state": handler.pack(obj), "extra": encode(handler.pack_extra(obj))}
+def pack_object(writer, obj, path, keep=False, adding=False, complete=False):
+	"""Add one object, without what is inside it, to a package. keep: with owner and local roles, for backups.
+	adding: for a new object. complete: as it is stored, with what is inside it."""
+	if complete:
+		size, stream = whole.dump(obj, writer.limit, keep)
+		record, chunks = {"path": path, "class": class_name(obj), "state": {}, "extra": encode({}), "whole": True}, iter(lambda: stream.read(1 << 20), b"")
+	else:
+		handler, _ = handlers.copy_handler(class_name(obj))
+		record = {"path": path, "class": class_name(obj), "state": handler.pack(obj, adding), "extra": encode(handler.pack_extra(obj))}
+		size, chunks = handler.data(aq_base(obj))
 	if keep:
 		record["kept"] = {}
-		for name in ("_owner", "__ac_local_roles__"):
+		for name in KEPT:
 			if name in aq_base(obj).__dict__:
 				try:
 					record["kept"][name] = encode(aq_base(obj).__dict__[name])
 				except CannotCopy:
 					pass
-	size, chunks = handler.data(aq_base(obj))
 	writer.add(record, size, chunks)
 
 
 def pack(base, wanted, stream, limit, connections=False):
-	"""Write the objects of wanted ([(path, fingerprint)]) to a package. Each must still be what was compared."""
+	"""Write the objects of wanted ([(path, fingerprint, action or "whole")]) to a package. Each must still be what was compared."""
 	writer = package.Writer(stream, limit)
-	for path, expected in wanted:
+	for path, expected, how in wanted:
 		try:
 			obj = compare.locate(base, key(path), connections)
 			if not compare.may_read(obj) or handlers.excluded(obj, connections):
 				raise CannotCopy("it may not be read")
 			if mark_of(obj) != expected:
 				raise CannotCopy("it was changed since the comparison: compare again")
-			pack_object(writer, obj, path)
+			if how == WHOLE:
+				if not is_manager(obj):
+					raise CannotCopy("only a Manager can make a complete copy")
+				for _ in subtree(obj, key(path), connections):
+					pass                     # refuses what may not be read or belongs to this server
+			pack_object(writer, obj, path, adding=how != UPDATE, complete=how == WHOLE)
 		except compare.NotFound:
 			raise TransferError(f"{path}: it doesn't exist any more: compare again") from None
 		except (CannotCopy, CannotCompare) as exc:
@@ -350,12 +418,12 @@ def pack(base, wanted, stream, limit, connections=False):
 
 # Applying
 
-def apply(base, actions, stream, backup, limit, restoring=False, connections=False):
+def apply(base, actions, stream, backup, limit, restoring=False, rules=None):
 	"""Do the actions with the package in stream. The previous state goes to the package backup (a writable file).
 	Returns the index of the backup. All or nothing: on any error the transaction is as before, and TransferError is raised."""
 	point = transaction.savepoint(optimistic=True)
 	try:
-		return _apply(base, actions, stream, backup, limit, restoring, connections)
+		return _apply(base, actions, stream, backup, limit, restoring, rules or Rules())
 	except ConflictError:
 		raise                          # Zope undoes everything and repeats the request
 	except Exception as exc:
@@ -370,15 +438,18 @@ def apply(base, actions, stream, backup, limit, restoring=False, connections=Fal
 		raise TransferError(f"it failed and was undone ({type(exc).__name__}): see the event log of the receiving server") from None
 
 
-def _apply(base, actions, stream, backup, limit, restoring, connections):
-	index = _prepare(base, actions, backup, limit, connections)
-	positions = {}
+def _apply(base, actions, stream, backup, limit, restoring, rules):
+	index = _prepare(base, actions, backup, limit, rules.connections)
+	positions, before = {}, {}
 	for action in reversed(actions):
 		if action["action"] in DANGEROUS:
 			parts = key(action["path"])
 			container = compare.locate(base, parts[:-1])
 			if action["action"] == SWAP and hasattr(aq_base(container), "getObjectPosition"):
 				positions[action["path"]] = container.getObjectPosition(parts[-1])
+			if action.get("whole") and not restoring:
+				present = aq_base(container._getOb(parts[-1]))
+				before[action["path"]] = {name: present.__dict__[name] for name in KEPT if name in present.__dict__}
 			container._delObject(parts[-1])
 	waiting = {a["path"]: a for a in actions if a["action"] != DELETE}
 	for record, data in package.read(stream):
@@ -386,7 +457,10 @@ def _apply(base, actions, stream, backup, limit, restoring, connections):
 		if action is None:
 			continue
 		try:
-			_place(base, action, record, data, restoring)
+			if action.get("whole"):
+				_place_whole(base, action, record, data, restoring, rules)
+			else:
+				_place(base, action, record, data, restoring)
 		except (CannotCopy, CannotCompare) as exc:
 			raise TransferError(f"{action['path'] or 'base folder'}: {exc}") from None
 	if waiting:
@@ -395,6 +469,8 @@ def _apply(base, actions, stream, backup, limit, restoring, connections):
 		if action["action"] == DELETE:
 			continue
 		obj = compare.locate(base, key(action["path"]))
+		for name, value in before.get(action["path"], {}).items():
+			setattr(aq_base(obj), name, value)          # owner and local roles belong to this server
 		if action["path"] in positions:
 			aq_parent(aq_inner(obj)).moveObjectToPosition(obj.getId(), positions[action["path"]])
 		if action.get("order"):
@@ -419,11 +495,13 @@ def _prepare(base, actions, backup, limit, connections):
 			if present != action["dest"]:
 				raise TransferError(f"{path or 'base folder'} was changed on the receiving server meanwhile: compare again")
 			_check_lock(obj)
-			for below, o in ([(path, obj)] if kind == UPDATE else subtree(obj, parts, connections)):
+			for below, o, complete in ([(path, obj, False)] if kind == UPDATE else units(obj, parts, connections)):
 				entry = {"path": below, "class": class_name(o), "type": str(o.meta_type).strip(), "source": mark_of(o)}
-				if handlers.is_folder(o) and handlers.handler_for(o).ordered(o):
+				if complete:
+					entry["whole"] = True
+				elif handlers.is_folder(o) and handlers.handler_for(o).ordered(o):
 					entry["order"] = [str(i) for i in o.objectIds()]
-				pack_object(writer, o, below, keep=True)
+				pack_object(writer, o, below, keep=True, adding=kind != UPDATE, complete=complete)
 				index.append(entry)
 		except compare.NotFound:
 			raise TransferError(f"{path} was deleted on the receiving server meanwhile: compare again") from None
@@ -446,13 +524,51 @@ def _valid_name(cls, name):
 	return bool(name) and not name.startswith(("_p_", "_v_", "__", "aq_")) and not name.endswith("__") and name not in RESERVED and not callable(getattr(cls, name, None))
 
 
+KEPT = ("_owner", "__ac_local_roles__")
+
+
+def _inside(obj):
+	"""Every object in a folder that isn't in its place yet, at any depth."""
+	if handlers.is_folder(obj):
+		for name in obj.objectIds():
+			item = aq_base(obj._getOb(name))
+			yield item
+			yield from _inside(item)
+
+
+def _place_whole(base, action, record, data, restoring, rules):
+	if record.get("class") != action["class"] or record.get("whole") is not True:
+		raise CannotCopy("the package contains another type")
+	parts = key(action["path"])
+	obj = whole.load(data, whole_class(action["class"]))
+	if obj.getId() != parts[-1]:
+		raise CannotCopy("the package contains an object with another id")
+	owners = []
+	if restoring:
+		owners = [(item, item.__dict__["_owner"]) for item in _inside(obj) if "_owner" in item.__dict__]
+	else:
+		for item in (obj, *_inside(obj)):
+			for name in KEPT:
+				item.__dict__.pop(name, None)          # they name users of the other server
+	container = compare.locate(base, parts[:-1])
+	_check_id(container, parts[-1])
+	container._setObject(parts[-1], obj)
+	if restoring:
+		_set_kept(container._getOb(parts[-1]), record.get("kept"))
+		for item, owner in owners:          # adding it made them all acquire the owner
+			item._owner = owner
+		return
+	for path, item in subtree(container._getOb(parts[-1]), parts, rules.connections):          # refuses users and what belongs to one server, whatever the sender says
+		rules.check_type(class_name(item), str(getattr(item, "meta_type", "")).strip())
+
+
 def _place(base, action, record, data, restoring):
 	if record.get("class") != action["class"]:
 		raise CannotCopy("the package contains another type")
 	parts = key(action["path"])
 	handler, cls = handlers.copy_handler(action["class"])
-	state = {name: decode(value) for name, value in record["state"].items()}
-	extra = decode(record.get("extra"))
+	state = {name: handler.unpack(value) for name, value in record["state"].items()}
+	extra = handler.unpack(record.get("extra"))
 	if not isinstance(extra, dict):
 		raise CannotCopy("the package is damaged")
 	if action["action"] == UPDATE:
@@ -463,7 +579,7 @@ def _place(base, action, record, data, restoring):
 		container._setObject(parts[-1], handler.create(cls, parts[-1]))
 		obj = container._getOb(parts[-1])
 	_check_security(obj, state)
-	_set_state(handler, cls, obj, state)
+	set_state(handler, cls, obj, state, adding=action["action"] != UPDATE)
 	handler.rebuild(obj, extra, data)
 	if restoring and action["action"] != UPDATE:          # an update didn't touch them: later changes stay
 		_set_kept(obj, record.get("kept"))
@@ -489,9 +605,9 @@ def _check_security(obj, state):
 			raise CannotCopy("the account used on the receiving server doesn't have the proxy roles itself")
 
 
-def _set_state(handler, cls, obj, state):
+def set_state(handler, cls, obj, state, adding=False):
 	base = aq_base(obj)
-	kept = handler.kept(base)
+	kept = handler.kept(base, adding)
 	for name in state:
 		if not _valid_name(cls, name) or name in kept:
 			raise CannotCopy(f"its attribute {name[:100]} is not allowed or collides with an object inside it")
@@ -508,7 +624,7 @@ def _set_state(handler, cls, obj, state):
 
 def _set_kept(obj, kept):
 	base = aq_base(obj)
-	for name in ("_owner", "__ac_local_roles__"):
+	for name in KEPT:
 		if isinstance(kept, dict) and name in kept:
 			setattr(base, name, decode(kept[name]))
 
@@ -553,6 +669,8 @@ def incoming(base, actions, stream, connections=False):
 
 
 def _incoming_items(base, action, record, size, connections):
+	if action.get("whole"):
+		return [{"label": "complete copy", "lines": [], "value": f"{size} bytes, exactly as stored on the other server. Its content can't be shown here"}]
 	handler, _ = handlers.copy_handler(action["class"])
 	present, present_extra, present_size = {}, {}, 0
 	if action["action"] == UPDATE:
@@ -565,7 +683,7 @@ def _incoming_items(base, action, record, size, connections):
 		if raw == before or name == "_properties" and name in present:
 			continue
 		label = f"permission {names[name]}" if name in names else "proxy roles" if name == "_proxy_roles" else handler.labels.get(name, name)
-		value, old = decode(raw), decode(before)
+		value, old = handler.unpack(raw), handler.unpack(before)
 		if label in handler.text and isinstance(value, str):
 			items.append({"label": label, "lines": source.line_diff(value, old if isinstance(old, str) else ""), "value": ""})
 		elif value in (None, "", (), [], {}) and old in (None, "", (), [], {}):
@@ -573,7 +691,7 @@ def _incoming_items(base, action, record, size, connections):
 		else:
 			items.append({"label": label, "lines": [], "value": "(not shown)" if handlers.is_secret(label) and name not in names else _brief(value)})
 	if record.get("extra") != present_extra and decode(record.get("extra")):
-		items.append({"label": "bindings", "lines": [], "value": _brief(decode(record["extra"]))})
+		items.append({"label": handler.extra_label, "lines": [], "value": _brief(decode(record["extra"]))})
 	if size or present_size:
 		items.append({"label": "data", "lines": [], "value": f"{size} bytes"})
 	return items

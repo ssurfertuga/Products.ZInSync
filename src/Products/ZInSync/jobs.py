@@ -23,6 +23,7 @@ from ZODB.POSException import ConflictError
 
 from Products.ZInSync import client
 from Products.ZInSync import compare
+from Products.ZInSync import handlers
 from Products.ZInSync import transfer
 from Products.ZInSync.transfer import TransferError
 
@@ -74,6 +75,8 @@ class Job(_Actions, Persistent):
 	entry_id = 0                 # its entry in the history
 	restores = 0                 # the history entry it undoes
 	mode = transfer.MERGE
+	roots = ()                   # what was selected
+	complete = ()                # paths to copy completely
 
 	def __init__(self, kind, peer_id, user):
 		self.id = secrets.token_hex(12)
@@ -134,9 +137,14 @@ class Jobs:
 	def _limit(self):
 		return int(self.max_transfer_mb) * 1024 * 1024
 
-	def _own_rules(self):
+	def _own_rules(self, job):
 		"""For changes started on this server."""
-		return transfer.Rules(connections=self.connections)
+		if job.kind == RESTORE:
+			complete = True              # the backup was made here
+		else:
+			peer = self._peers.get(job.peer_id)
+			complete = peer is not None and peer.may_whole
+		return transfer.Rules(connections=self.connections, whole=complete)
 
 	def _need_blobs(self):
 		jar = self._p_jar
@@ -174,7 +182,7 @@ class Jobs:
 
 	def _record(self, job, state, message=""):
 		peer = self._peers.get(job.peer_id)
-		brief = [{k: a[k] for k in ("path", "action", "type", "source", "order", "inside") if k in a} for a in job.actions]
+		brief = [{k: a[k] for k in ("path", "action", "type", "source", "order", "inside", "whole") if k in a} for a in job.actions]
 		entry = Entry(job.kind, job.peer_id, peer.title if peer is not None else "", job.user, brief, state, message)
 		entry.approved_by = job.approved_by
 		number = (self._history.maxKey() if self._history else 0) + 1
@@ -231,6 +239,7 @@ class Jobs:
 		if stream.tell() != job.size or sha256_of(stream) != job.sha256:
 			raise TransferError("the received data is damaged: start again")
 
+	@handlers.in_context
 	def _apply_job(self, job, rules, restoring=None):
 		"""Check the package, change the objects, keep a backup. TransferError: nothing was changed."""
 		self._check_again(job, rules)
@@ -242,7 +251,7 @@ class Jobs:
 			else:
 				self._join_parts(job, stream)
 			limit = max(self._limit(), int(self.backup_mb) * 1024 * 1024)
-			index = transfer.apply(self.base(), job.actions, stream, saved, limit, restoring is not None, bool(self.connections))
+			index = transfer.apply(self.base(), job.actions, stream, saved, limit, restoring is not None, rules)
 			size = saved.tell()
 			saved.seek(0)
 			backup = None
@@ -277,6 +286,7 @@ class Jobs:
 			raise TransferError("this transfer isn't waiting any more")
 		return job
 
+	@handlers.in_context
 	def incoming(self, job):
 		"""What the waiting transfer contains, next to what is here now."""
 		with tempfile.TemporaryFile() as stream:
@@ -325,14 +335,17 @@ class Jobs:
 			here, there = ([e for e in side if e["path"] == root] for side in (here, there))
 		return here, there
 
-	def start_transfer(self, peer, kind, paths, mode):
-		"""Find out what would change and ask the receiving side. Nothing is changed. Returns a job to look at and run."""
+	@handlers.in_context
+	def start_transfer(self, peer, kind, paths, mode, complete=()):
+		"""Find out what would change and ask the receiving side. Nothing is changed. Returns a job to look at and run.
+		complete: paths of objects to copy as they are stored."""
 		if kind not in (PUSH, PULL) or mode not in transfer.MODES:
 			raise TransferError("unknown kind of transfer")
 		roots = transfer.top_paths(paths) if mode != transfer.SELF else sorted({"/".join(transfer.key(p)) for p in paths}, key=transfer.key)
 		if not roots:
 			raise TransferError("select at least one object")
 		self._need_blobs()
+		complete = {"/".join(transfer.key(p)) for p in complete} - {""}
 		baselines = self._baselines_of(peer)
 		actions, skipped = [], []
 		for root in roots:
@@ -340,18 +353,19 @@ class Jobs:
 			if not here and not there:
 				raise TransferError(f"{root} exists on neither server")
 			pair = (here, there) if kind == PUSH else (there, here)
-			found, left = transfer.build(*pair, mode, baselines, {root})
+			found, left = transfer.build(*pair, mode, baselines, {root}, complete)
 			actions += found
 			skipped += left
 		job = self._new_job(kind, peer.id)
-		job.mode = mode
+		job.mode, job.roots, job.complete = mode, tuple(roots), tuple(sorted(complete))
 		if kind == PUSH:
 			actions, refused = self._plan_there(peer, job, actions) if actions else ([], [])
 		else:
-			actions, refused = transfer.check(self.base(), actions, self._own_rules())
+			actions, refused = transfer.check(self.base(), actions, self._own_rules(job))
 		job.actions, job.skipped = actions, skipped + refused
 		return job
 
+	@handlers.in_context
 	def start_restore(self, number):
 		entry = self._history.get(number)
 		if entry is None or entry.state != DONE or entry.kind in (PUSH, SEND):
@@ -361,7 +375,7 @@ class Jobs:
 		actions = transfer.build_restore(self.base(), entry.actions, entry.index)
 		job = self._new_job(RESTORE, entry.peer_id)
 		job.restores = number
-		job.actions, job.skipped = transfer.check(self.base(), actions, self._own_rules())
+		job.actions, job.skipped = transfer.check(self.base(), actions, self._own_rules(job))
 		return job
 
 	def _batches(self, items):
@@ -395,6 +409,7 @@ class Jobs:
 				kept.append(action)
 		return kept, [{"path": str(r.get("path", ""))[:4000], "note": str(r.get("note", ""))[:500]} for r in refused if isinstance(r, dict)]
 
+	@handlers.in_context
 	def run_step(self, job):
 		"""Some seconds of work. Connection errors leave the job as it is, so the step can be repeated."""
 		job.touched = time.time()
@@ -411,7 +426,7 @@ class Jobs:
 			self._finish(job, FAILED, str(exc))
 
 	def _wanted(self, job):
-		return [(a["path"], a["source"]) for a in job.actions if a["action"] != transfer.DELETE]
+		return [(a["path"], a["source"], transfer.WHOLE if a.get("whole") else a["action"]) for a in job.actions if a["action"] != transfer.DELETE]
 
 	def _pack_job(self, job, wanted):
 		def write(stream):
@@ -508,7 +523,7 @@ class Jobs:
 	def _step_pull_apply(self, job):
 		peer = self.peer(job.peer_id)
 		transaction.savepoint(optimistic=True)
-		self._apply_job(job, self._own_rules())
+		self._apply_job(job, self._own_rules(job))
 		self._learn(peer, job.actions)
 		self._finish(job, DONE)
 		try:
@@ -521,7 +536,7 @@ class Jobs:
 		if backup is None:
 			backup = blob_of(lambda stream: transfer.package.Writer(stream, 1 << 20).close())
 			transaction.savepoint(optimistic=True)
-		self._apply_job(job, self._own_rules(), restoring=backup)
+		self._apply_job(job, self._own_rules(job), restoring=backup)
 		self._finish(job, DONE)
 
 	def begin(self, job):
@@ -645,15 +660,17 @@ def op_export(zinsync, peer, data):
 	if job.package is not None or not isinstance(items, list):
 		raise TransferError("the request is not valid")
 	for item in items:
-		if not isinstance(item, list) or len(item) != 2 or not all(isinstance(i, str) for i in item):
+		if not isinstance(item, list) or len(item) != 3 or not all(isinstance(i, str) for i in item):
 			raise TransferError("the request is not valid")
+		if item[2] == transfer.WHOLE and not peer.may_whole:
+			raise TransferError(f"{item[0][:200]}: the other server doesn't hand out complete copies: allow them there, in the tab Servers, on its page for this server")
 	job.actions = [*job.actions, *items]
 	if len(job.actions) > int(zinsync.max_objects):
 		raise TransferError("too many objects: select less")
 	if data.get("last") is not True:
 		return {"id": job.id}
 	zinsync._pack_job(job, [tuple(item) for item in job.actions])
-	job.actions = [{"path": path, "action": "", "type": ""} for path, _ in job.actions]
+	job.actions = [{"path": path, "action": "", "type": ""} for path, _, _ in job.actions]
 	zinsync._record(job, DONE)
 	return {"id": job.id, "size": job.size, "sha256": job.sha256}
 
