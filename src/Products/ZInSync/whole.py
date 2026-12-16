@@ -48,7 +48,7 @@ FUNCTIONS = {
 	"copyreg._reconstructor": copyreg._reconstructor, "copyreg.__newobj__": copyreg.__newobj__, "_codecs.encode": _codecs.encode,
 	"zope.interface.declarations.Provides": declarations.Provides, "zope.interface.declarations.implementedBy": declarations.implementedBy,
 }
-ZOPE = {"Shared.DC.Scripts.Bindings.NameAssignments", "Shared.DC.Scripts.Signature.FuncCode", "Shared.DC.ZRDB.Aqueduct.Args", "ZPublisher.HTTPRequest.record"}          # parts of scripts, SQL methods and catalogs
+ZOPE = {"Shared.DC.Scripts.Bindings.NameAssignments", "Shared.DC.Scripts.Signature.FuncCode", "Shared.DC.ZRDB.Aqueduct.Args", "ZPublisher.HTTPRequest.record", "ZPublisher.BeforeTraverse.NameCaller", "ZPublisher.BeforeTraverse.MultiHook"}          # parts of scripts, SQL methods and catalogs
 OLD_NAMES = {"copy_reg": "copyreg", "__builtin__": "builtins"}
 NEVER = ("Products.ZInSync.",)          # identities and keys of one server
 
@@ -213,8 +213,8 @@ def load(stream, cls):
 	find = _finder(packages)
 	try:
 		for oid, data in records.items():
-			source = io.BytesIO(data)
-			meta = _Reader(source, find, {}).load()
+			reader = _Reader(io.BytesIO(data), find, {})
+			meta = reader.load()
 			args = ()
 			if isinstance(meta, tuple):
 				meta, args = meta[0], meta[1] or ()
@@ -225,11 +225,12 @@ def load(stream, cls):
 			if meta.__module__.startswith("Products."):
 				packages.add(package_of(type_name(meta)))
 			objects[oid] = meta.__new__(meta, *args)
-			states[oid] = source
+			states[oid] = reader          # the same one reads the state: it may refer to what came with the class
 		if type(objects[first]) is not cls:
 			raise CannotCopy("the complete copy contains another type")
-		for oid, source in states.items():
-			state = _Reader(source, find, objects).load()
+		for oid, reader in states.items():
+			reader.objects = objects
+			state = reader.load()
 			if isinstance(objects[oid], Blob):
 				objects[oid].__init__()
 				with objects[oid].open("w") as target:

@@ -111,7 +111,8 @@ def clean_state(state):
 
 
 class _Reader:
-	def __init__(self):
+	def __init__(self, itself=None):
+		self.itself = itself
 		self.seen = {}
 		self.nodes = 0
 
@@ -144,12 +145,15 @@ class _Reader:
 		return self.read_object(aq_base(value), depth)
 
 	def read_mapping(self, items, depth):
-		pairs = [[self.read(k, depth + 1), self.read(v, depth + 1)] for k, v in items]
-		return ["mapping", sorted(pairs, key=lambda pair: fingerprint(pair[0]))]
+		# sorted before the values are read: what is met again is counted in the order of reading, which must not depend on the order of storing
+		pairs = sorted(([self.read(k, depth + 1), v] for k, v in items), key=lambda pair: fingerprint(pair[0]))
+		return ["mapping", [[k, self.read(v, depth + 1)] for k, v in pairs]]
 
 	def read_object(self, value, depth):
 		if isinstance(value, dict):
 			return self.read_mapping(value.items(), depth)
+		if value is self.itself:
+			return ["itself"]
 		key = value._p_oid if isinstance(value, Persistent) and value._p_oid else id(value)
 		if key in self.seen:
 			return ["again", self.seen[key][0]]
@@ -188,9 +192,9 @@ class _Reader:
 		return [self.read(part, depth + 1) for part in (*parts[:3], *(list(p) if p is not None else None for p in parts[3:]))]
 
 
-def plain(value):
-	"""Any value found in an object as a plain value. CannotCompare if that isn't possible."""
+def plain(value, itself=None):
+	"""Any value found in an object as a plain value. CannotCompare if that isn't possible. itself: the object; a link to it isn't followed."""
 	try:
-		return _Reader().read(value)
+		return _Reader(itself).read(value)
 	except RecursionError:
 		raise CannotCompare("too deeply nested") from None

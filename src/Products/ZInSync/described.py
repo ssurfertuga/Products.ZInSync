@@ -215,7 +215,7 @@ def defaults(cls):
 		if package_of(f"{part.__module__}.{part.__qualname__}") == package_of(f"{cls.__module__}.{cls.__qualname__}"):
 			result.update(vars(part))
 	return {n: v for n, v in result.items()
-		if NAME.fullmatch(n) and not n.startswith("__") and n not in handlers.IGNORED and n not in NOT_VALUES and not n.isupper() and not n.endswith(("_Permission", "__roles__"))
+		if NAME.fullmatch(n) and not n.startswith(("__", "_v_", "_p_")) and n not in handlers.IGNORED and n not in NOT_VALUES and not n.isupper() and not n.endswith(("_Permission", "__roles__"))
 		and (v is None or type(v) in (bool, int, float, str, tuple))}
 
 
@@ -234,7 +234,8 @@ def look(name, found, present=None):
 			row["example"] = row["example"] or _example(attribute, value)
 			row["long"] = row["long"] or isinstance(value, str) and "\n" in value
 			try:
-				encode(value, same)
+				if aq_base(value) is not aq_base(obj):
+					encode(value, same, aq_base(obj))
 			except CannotCopy as exc:
 				row["problem"] = str(exc)
 	for attribute, value in defaults(loaded_class(name)).items():

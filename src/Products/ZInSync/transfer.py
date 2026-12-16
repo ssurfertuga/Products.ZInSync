@@ -26,6 +26,7 @@ from Products.ZInSync import whole
 from Products.ZInSync.content import CannotCompare
 from Products.ZInSync.content import class_name
 from Products.ZInSync.content import fingerprint
+from Products.ZInSync.wire import ITSELF
 from Products.ZInSync.wire import CannotCopy
 from Products.ZInSync.wire import decode
 from Products.ZInSync.wire import encode
@@ -190,7 +191,7 @@ def units(obj, parts, connections=False):
 	complete = False
 	try:
 		handler, _ = handlers.copy_handler(class_name(obj))
-		complete = handler.needs_whole(obj)
+		complete = handler.needs_whole(obj) or not all(_valid_name(type(aq_base(obj)), name) for name in handler.pack(obj, adding=True))
 	except CannotCopy:
 		complete = True
 	yield "/".join(parts), obj, complete
@@ -377,6 +378,9 @@ def pack_object(writer, obj, path, keep=False, adding=False, complete=False):
 	adding: for a new object. complete: as it is stored, with what is inside it."""
 	if complete:
 		size, stream = whole.dump(obj, writer.limit, keep)
+		if keep:
+			whole.load(stream, type(aq_base(obj)))          # a backup that can't be read again is none
+			stream.seek(0)
 		record, chunks = {"path": path, "class": class_name(obj), "state": {}, "extra": encode({}), "whole": True}, iter(lambda: stream.read(1 << 20), b"")
 	else:
 		handler, _ = handlers.copy_handler(class_name(obj))
@@ -619,7 +623,7 @@ def set_state(handler, cls, obj, state, adding=False):
 		if name.startswith("_v_") or name not in kept and name not in state:
 			delattr(base, name)
 	for name, value in state.items():
-		setattr(base, name, value)
+		setattr(base, name, base if value is ITSELF else value)
 
 
 def _set_kept(obj, kept):

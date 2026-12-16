@@ -7,8 +7,11 @@ from unittest import mock
 
 import otherproduct
 import transaction
+from Acquisition import aq_base
 from OFS.SimpleItem import SimpleItem
 from Testing import ZopeTestCase
+from ZPublisher.BeforeTraverse import NameCaller
+from ZPublisher.BeforeTraverse import registerBeforeTraverse
 
 from Products.ZInSync import compare
 from Products.ZInSync import described
@@ -23,7 +26,7 @@ from Products.ZInSync.wire import decode
 from Products.ZInSync.wire import encode
 
 ZopeTestCase.installProduct("ZInSync")
-for name in ("PythonScripts", "ZCatalog", "PluginIndexes", "ZSQLMethods"):
+for name in ("PythonScripts", "ZCatalog", "PluginIndexes", "ZSQLMethods", "SiteErrorLog", "SiteAccess"):
 	ZopeTestCase.installProduct(name)
 LIMIT = 200 << 20
 THING, STRICT, BOX, VAULT = (f"Products.Other.thing.{n}" for n in ("Thing", "Strict", "Box", "Vault"))
@@ -288,6 +291,42 @@ class Others(ZopeTestCase.ZopeTestCase):
 		transaction.savepoint(optimistic=True)
 		with self.assertRaisesRegex(CannotCopy, "beside it"):
 			whole.dump(self.one.item, LIMIT)
+
+	def test_what_objects_leave_in_their_folder(self):
+		"""Links, hooks and lists that an object puts in its folder are made again there, not copied."""
+		box = self.one.box
+		box.manage_addProduct["SiteErrorLog"].manage_addErrorLog()
+		box.manage_addProduct["SiteAccess"].manage_addVirtualHostMonster("vhm")
+		box.manage_delObjects(["inside"])
+		handler = handlers.handler_for(box)
+		self.assertEqual(set(handler.links(box.aq_base)) - set(box.objectIds()), {"__error_log__", "__before_traverse__", "__before_publishing_traverse__"} & set(box.aq_base.__dict__))
+		self.assertFalse([name for name in handler.pack(box) if name.startswith("__")])
+		# a hook that no object in the folder has set isn't passed over in silence
+		box.manage_delObjects(["virtual_hosting"])
+		registerBeforeTraverse(box.aq_base, NameCaller("guard"), "by hand")
+		self.assertIn("__before_traverse__", handler.parts(box)[1])
+
+	def test_a_link_to_itself(self):
+		self.one.item.me = self.one.item.aq_base
+		transaction.savepoint(optimistic=True)
+		_, stream = whole.dump(self.one.item, LIMIT)
+		new = whole.load(stream, type(self.one.item.aq_base))
+		self.assertIs(aq_base(new.me), new)
+
+	def test_itself_brings_nothing_along(self):
+		"""A link to the object must not carry the values that are never copied."""
+		item = self.one.item.aq_base
+		item.password, item.me = "hidden-value", item
+		rows, inner, folder = described.look(THING, [self.one.item])
+		handler = described.DescribedHandler(described.clean({"class": THING, "type": "Thing", "folder": folder, "values": {r["name"]: r["choice"] for r in rows}, "texts": [], "inner": inner}))
+		self.assertNotIn("hidden-value", repr(handler.pack(self.one.item, adding=True)) + repr(handler.content(self.one.item)))
+		self.assertEqual(described.trial(handler.description, [self.one.item])[0], [])
+		copy = handler.create(type(item), "copy")
+		transfer.set_state(handler, type(item), copy, {n: handler.unpack(v) for n, v in handler.pack(self.one.item, adding=True).items()}, adding=True)
+		self.assertIs(aq_base(copy.me), copy)
+		item.me = [item]
+		with self.assertRaisesRegex(CannotCopy, "link back"):
+			handler.pack(self.one.item)
 
 	def test_only_a_manager(self):
 		transfer_rules = transfer.Rules(whole=True)

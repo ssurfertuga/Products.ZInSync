@@ -13,6 +13,7 @@ from importlib import metadata
 
 from AccessControl.Permission import getPermissions
 from Acquisition import aq_base
+from OFS.SimpleItem import Item
 from ZODB.broken import Broken
 
 from Products.ZInSync.content import CannotCompare
@@ -20,6 +21,8 @@ from Products.ZInSync.content import class_name
 from Products.ZInSync.content import clean_state
 from Products.ZInSync.content import fingerprint
 from Products.ZInSync.content import plain
+from Products.ZInSync.wire import ITSELF
+from Products.ZInSync.wire import ITSELF_CODE
 from Products.ZInSync.wire import CannotCopy
 from Products.ZInSync.wire import decode
 from Products.ZInSync.wire import encode
@@ -34,6 +37,8 @@ IGNORED = frozenset((
 	"id", "__name__", "_owner", "__ac_local_roles__", "_dav_writelocks",
 	"_EtagSupport__etag", "_properties", "__allow_groups__", "_filepath",
 ))
+HOOKS = ("__before_traverse__", "__before_publishing_traverse__")          # what objects such as a Virtual Host Monster or Browser Id Manager add to their folder
+CACHES = "__ZCacheManager_ids__"          # the ids of the cache managers in a folder
 SECRET_WORDS = ("password", "passwd", "secret", "token", "key", "credential", "pwd")
 _MISSING = object()
 
@@ -86,7 +91,7 @@ class TypeHandler:
 		"""{label: plain value} of everything that counts."""
 		result, state = self.parts(obj)
 		for name, value in state.items():
-			result[self.labels.get(name, f"attribute {name}")] = plain(value)
+			result[self.labels.get(name, f"attribute {name}")] = plain(value, aq_base(obj))
 		return result
 
 	def parts(self, obj):
@@ -99,7 +104,7 @@ class TypeHandler:
 		for name in (*IGNORED, *self.ignored, *self.own, *self.only_new):
 			state.pop(name, None)
 		if self.folder:
-			for name in ("_objects", *self.children(base)):
+			for name in ("_objects", *self.children(base), *self.links(base)):
 				state.pop(name, None)
 		result = {}
 		self._properties(base, state, result)
@@ -111,6 +116,26 @@ class TypeHandler:
 				del state[name]            # stored, but the same as not stored
 		return result, state
 
+	def links(self, base):
+		"""Attributes of a folder that objects in it have put there: hooks, and links to themselves. They put them there again wherever they are added."""
+		found = []
+		state = base.__getstate__()
+		if HOOKS[0] in state:
+			inside = {str(getattr(aq_base(o), "meta_type", "")).replace(" ", "") for o in base.objectValues()}
+			if all(str(handle).replace(" ", "") in inside for _, handle in state[HOOKS[0]]):          # any other hook was set by hand: it stays visible
+				found += [name for name in HOOKS if name in state]
+		if CACHES in state and set(state[CACHES]) <= set(base.objectIds()):
+			found.append(CACHES)
+		for name, value in state.items():
+			if isinstance(value, Item) and name != "_tree":
+				try:
+					inside = aq_base(base._getOb(value.getId()))
+				except (AttributeError, KeyError):
+					continue
+				if inside is aq_base(value):
+					found.append(name)
+		return found
+
 	# Copying (DESIGN.md, section 4.5)
 
 	def kept(self, obj, adding=False):
@@ -119,15 +144,15 @@ class TypeHandler:
 		if not adding:
 			names.update(self.only_new)
 		if self.folder:
-			names.update(("_objects", *self.children(aq_base(obj))))
+			names.update(("_objects", *self.children(aq_base(obj)), *self.links(aq_base(obj))))
 		return names
 
 	def needs_whole(self, obj):
 		"""True when a backup must be a complete copy, because pack() leaves something out that can't be made again."""
-		return any(name in aq_base(obj).__getstate__() for name in self.own)
+		return any(name in aq_base(obj).__getstate__() for name in ((*self.own, HOOKS[0]) if self.folder else self.own))
 
 	def unpack(self, value):
-		return decode(value, self.inner)
+		return ITSELF if value == ITSELF_CODE else decode(value, self.inner)
 
 	def pack(self, obj, adding=False):
 		"""{attribute: encoded value} of everything that is copied. adding: for a new object."""
@@ -137,7 +162,7 @@ class TypeHandler:
 		for name, value in clean_state(base.__getstate__()).items():
 			if name not in kept:
 				try:
-					result[name] = encode(value, self.inner)
+					result[name] = ITSELF_CODE if aq_base(value) is base else encode(value, self.inner, base)
 				except CannotCopy as exc:
 					raise CannotCopy(f"its attribute {name} can't be copied: {exc}") from None
 		return result

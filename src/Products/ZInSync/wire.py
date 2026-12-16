@@ -25,6 +25,15 @@ MAX_BLOB = 16 * 1024 * 1024
 TREE = re.compile(r"BTrees\.([A-Z]{2})BTree\.\1(BTree|TreeSet|Set|Bucket)")
 
 
+class _Itself:
+	def __repr__(self):
+		return "the object itself"
+
+
+ITSELF = _Itself()          # stands for an attribute that is the object it belongs to
+ITSELF_CODE = {"itself": True}
+
+
 class CannotCopy(Exception):
 	"""The value or object can't be copied; the message says why."""
 
@@ -43,10 +52,11 @@ def loaded_class(name):
 
 
 class _Encoder:
-	"""inner: full names of the classes whose objects may be part of a value."""
+	"""inner: full names of the classes whose objects may be part of a value. itself: the object the value belongs to, which is never part of it."""
 
-	def __init__(self, inner):
+	def __init__(self, inner, itself=None):
 		self.inner = inner
+		self.itself = itself
 		self.seen = {}
 
 	def encode(self, value, depth=0):
@@ -90,6 +100,8 @@ class _Encoder:
 		return [[self.encode(k, depth + 1), self.encode(v, depth + 1)] for k, v in value.items()]
 
 	def _object(self, value, depth):
+		if value is self.itself:
+			raise CannotCopy("it holds a link back to the object")          # would bring all its values along, also those that are never copied
 		if id(value) in self.seen:
 			return {"r": self.seen[id(value)][0]}
 		number = len(self.seen)
@@ -115,8 +127,8 @@ class _Encoder:
 		raise CannotCopy(f"it holds a {name}")
 
 
-def encode(value, inner=()):
-	return _Encoder(inner).encode(value)
+def encode(value, inner=(), itself=None):
+	return _Encoder(inner, itself).encode(value)
 
 
 class _Decoder:

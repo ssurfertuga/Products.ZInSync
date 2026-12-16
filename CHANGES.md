@@ -1,8 +1,18 @@
 # Changes
 
+## 1.0.1 (2026-12)
+
+First published final version (1.0.0 was never released). Corrections to it:
+
+- Folders with an object that leaves a link, a hook or a list in its folder can be copied: Site Error Log, Virtual Host Monster, Browser Id Manager, cache managers. The object makes these again there.
+- A handler for a type whose objects refer to themselves no longer takes along values marked *Never copy*.
+- Complete copies of objects that refer to their own class or to themselves can be read.
+- Handlers can be made for types with temporary default values, such as ZCatalog.
+- Undoing a deletion also works for objects with attributes that a normal copy refuses.
+
 ## 1.0.0 (2026-12)
 
-First final version. Both servers need this version: it doesn't work together with 1.0.0rc1. Settings, servers and history stay.
+Both servers need this version: it doesn't work together with 1.0.0rc1. Settings, servers and history stay.
 
 - New tab *Handlers*: lists the types found, and lets you make a handler for types whose product brings none, without programming. It is tried with your objects before it is saved,
   and can be sent to the other server, where someone accepts it.
