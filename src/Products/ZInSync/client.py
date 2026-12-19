@@ -1,5 +1,6 @@
 """Requests to a paired server."""
 
+import http.client
 import json
 import ssl
 import time
@@ -22,6 +23,20 @@ class PeerRefused(PeerError):
 
 class PeerNotFound(PeerRefused):
 	"""The path doesn't exist there."""
+
+
+def _read(answer, until):
+	"""All of an answer. The waiting time of a connection counts from the last byte, so this needs its own end."""
+	parts, size = [], 0
+	while size <= MAX_ANSWER:
+		if time.monotonic() > until:
+			raise TimeoutError
+		part = answer.read1(1 << 16)
+		if not part:
+			break
+		parts.append(part)
+		size += len(part)
+	return b"".join(parts)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -58,12 +73,13 @@ def call(address, key, sender, operation, data, timeout=30, allow_http=False):
 	headers["User-Agent"] = "ZInSync"
 	request = urllib.request.Request(f"{address}/rpc", data=body, headers=headers, method="POST")
 	opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+	until = time.monotonic() + 3 * timeout
 	try:
 		with opener.open(request, timeout=timeout) as answer:
-			status, received, raw = answer.status, answer.headers, answer.read(MAX_ANSWER + 1)
+			status, received, raw = answer.status, answer.headers, _read(answer, until)
 	except urllib.error.HTTPError as exc:
 		with exc:
-			status, received, raw = exc.code, exc.headers, exc.read(MAX_ANSWER + 1)
+			status, received, raw = exc.code, exc.headers, _read(exc, until)
 	except urllib.error.URLError as exc:
 		reason = exc.reason
 		if isinstance(reason, ssl.SSLCertVerificationError):
@@ -73,15 +89,15 @@ def call(address, key, sender, operation, data, timeout=30, allow_http=False):
 		raise PeerError(f"can't connect: {reason}") from None
 	except TimeoutError:
 		raise PeerError(f"no answer within {timeout} seconds") from None
-	except (OSError, ValueError) as exc:
-		raise PeerError(f"the connection failed: {exc}") from None
+	except (OSError, ValueError, http.client.HTTPException) as exc:
+		raise PeerError(f"the connection failed: {str(exc)[:200] or type(exc).__name__}") from None
 	if len(raw) > MAX_ANSWER:
 		raise PeerError("the answer is too large")
 	if not signing.answer_is_genuine(key, nonce, status, raw, received.get("X-ZInSync-Signature")):
 		raise PeerError(_unsigned(status))
 	try:
 		result = json.loads(raw)
-	except ValueError:
+	except (ValueError, RecursionError):
 		raise PeerError("the answer can't be read") from None
 	if not isinstance(result, dict):
 		raise PeerError("the answer can't be read")

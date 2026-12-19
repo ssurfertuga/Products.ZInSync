@@ -30,7 +30,7 @@
 				</form>
 			</dtml-if>
 			<dtml-if h_expired>
-				<p class="text-muted">The backup is no longer kept, so this can't be undone here.</p>
+				<p class="text-muted">The backup is no longer kept, or the base folder was changed since, so this can't be undone here.</p>
 			</dtml-if>
 		</dtml-in>
 		<dtml-if rows>
@@ -46,7 +46,12 @@
 					<dtml-in rows mapping>
 						<tr>
 							<td><span class="badge <dtml-var a_badge html_quote>"><dtml-var a_word html_quote></span></td>
-							<td><dtml-var a_path html_quote></td>
+							<td>
+								<dtml-var a_path html_quote>
+								<dtml-if a_note>
+									<br><small><dtml-var a_note html_quote></small>
+								</dtml-if>
+							</td>
 							<td><dtml-var a_type html_quote></td>
 						</tr>
 					</dtml-in>

@@ -13,6 +13,8 @@ from importlib import metadata
 
 from AccessControl.Permission import getPermissions
 from Acquisition import aq_base
+from Acquisition import aq_inner
+from Acquisition import aq_parent
 from OFS.SimpleItem import Item
 from ZODB.broken import Broken
 
@@ -74,6 +76,8 @@ class TypeHandler:
 	folder = False
 	connection = False           # belongs to one server, so it takes part only where the administrator allows it
 	change_permission = "Manage properties"      # needed to update an object of this type
+	add_permission = ""         # needed to add one, besides Zope's permission for adding the type
+	advice = ""                 # for people: what to do after a transfer
 
 	def children(self, obj):
 		"""Ids of the sub-objects, or None when the type holds none."""
@@ -136,6 +140,18 @@ class TypeHandler:
 					found.append(name)
 		return found
 
+	def partly(self, obj):
+		"""Why this object can't be compared reliably or copied, although its type can. "" if it can."""
+		return ""
+
+	def left_out(self, obj):
+		"""Names of values that are not compared because they can't be copied."""
+		return []
+
+	def secret(self, label):
+		"""Is the value behind this label kept off every page?"""
+		return is_secret(label)
+
 	# Copying (DESIGN.md, section 4.5)
 
 	def kept(self, obj, adding=False):
@@ -181,6 +197,14 @@ class TypeHandler:
 
 	def rebuild(self, obj, extra, data):
 		"""Make everything derived from the copied attributes. obj is in its folder already; data is a file."""
+
+	def finish(self, obj, extra):
+		"""What can be made only when all objects of the transfer are in their place."""
+
+	def say_extra(self, extra):
+		"""What pack_extra() holds, for the person who approves."""
+		text = ", ".join(f"{k}: {v}" for k, v in extra.items()) if isinstance(extra, dict) else str(extra)
+		return text if len(text) <= 300 else text[:300] + "…"
 
 	def _properties(self, base, state, result):
 		if not hasattr(base, "propertyMap"):
@@ -236,9 +260,10 @@ def register(handler):
 def registry():
 	global _registry
 	if _registry is None:
+		from Products.ZInSync.handlers import catalogs
 		from Products.ZInSync.handlers import zope_types
 		_registry = {}
-		for cls in zope_types.HANDLERS:
+		for cls in (*zope_types.HANDLERS, *catalogs.HANDLERS):
 			register(cls())
 		for entry in metadata.entry_points(group=GROUP):
 			try:
@@ -330,9 +355,19 @@ def copyable_types():
 	return sorted(result, key=lambda t: t[1].lower())
 
 
+def _temporary(obj):
+	"""A Temporary Folder shows itself as the folder in memory. What its container has stored tells what it is."""
+	base = aq_base(obj)
+	if str(getattr(base, "meta_type", "")).strip() in ("Temporary Folder", "Broken Temporary Folder"):
+		return True
+	container = aq_base(aq_parent(aq_inner(obj)))
+	stored = getattr(container, "__dict__", {}).get(getattr(base, "id", None)) if is_folder(obj) else None
+	return stored is not None and type(stored).__module__.startswith("Products.TemporaryFolder.")
+
+
 def excluded(obj, connections=False):
 	"""Why an object is listed but never compared, or "" if it is. connections: the administrator's setting for
-	database connections and mail hosts. User folders and the ZInSync object at work are always excluded."""
+	database connections and mail hosts. User folders, Temporary Folders and the ZInSync object at work are always excluded."""
 	base = aq_base(obj)
 	meta_type = str(getattr(base, "meta_type", "")).strip()
 	if meta_type == "ZInSync":
@@ -341,6 +376,8 @@ def excluded(obj, connections=False):
 			return "a ZInSync object belongs to one server"
 	if getattr(base, "isAUserFolder", 0) or getattr(base, "id", None) == "acl_users" or meta_type in ("User Folder", "Pluggable Auth Service"):
 		return "users belong to one server"
+	if _temporary(obj):
+		return "a Temporary Folder exists only in the memory of one server: add it on the other one by hand"
 	if connections:
 		return ""
 	if getattr(base, "_isAnSQLConnection", None):
@@ -356,7 +393,7 @@ def describe(obj):
 		raise BrokenObject("its product is not installed on this server")
 	handler = handler_for(obj)
 	try:
-		return handler.content(obj), handler.exact
+		return handler.content(obj), handler.exact and not handler.partly(obj)
 	except CannotCompare:
 		raise
 	except Exception as exc:
@@ -379,4 +416,4 @@ def local_roles(obj):
 	roles = getattr(base, "__ac_local_roles__", None) or {}
 	if callable(roles):
 		roles = roles() or {}
-	return {str(user): sorted(str(r) for r in names) for user, names in roles.items()}
+	return {str(user): sorted(str(r) for r in names) for user, names in roles.items() if names}

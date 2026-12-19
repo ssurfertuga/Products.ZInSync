@@ -271,7 +271,7 @@ class Others(ZopeTestCase.ZopeTestCase):
 	def test_the_receiver_checks_what_is_inside(self):
 		"""A sender that doesn't refuse users or connections itself."""
 		self.one.box.manage_addProduct["OFSP"].manage_addUserFolder()
-		with mock.patch.object(transfer, "pack", self.careless), self.assertRaisesRegex(transfer.TransferError, "users belong"):
+		with mock.patch.object(transfer, "pack", self.careless), self.assertRaisesRegex(transfer.TransferError, "it holds users"):
 			self.copy("box", paths=["box"])
 		self.assertNotIn("box", self.two.objectIds())
 		self.one.box.manage_delObjects(["acl_users"])

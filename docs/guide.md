@@ -26,9 +26,15 @@ A separate user for each server, with no more roles than needed, is the safest c
 ### Approval
 
 With *Its changes wait in the Approval tab*, nothing the other server sends is done at once. Someone with the permission *ZInSync: Approve* sees what would change, with the
-differences in scripts and templates, and approves or refuses. A transfer waits 14 days. If an object is edited meanwhile, the transfer fails and changes nothing.
+differences in scripts and templates, and approves or refuses. Characters that are invisible or turn the writing direction are shown as their number, such as `[U+202E]`, because they can make
+code look like something else; texts in right-to-left languages may contain some for good reasons. A transfer waits 14 days. If an object is edited meanwhile, the transfer fails and changes nothing.
 
 ZInSync can't know who sits at the other server: it can't prevent the same person from sending and approving. Give *ZInSync: Approve* to other people than those who send.
+
+## Overview
+
+The first tab, and the page you get at the address of the ZInSync object. It shows the paired servers with what they may do here and the result of the last comparison started here, transfers that wait for a
+decision, and the last five transfers. Each part needs the permission of its own tab. There is no public page: without a login that may see the ZMI, Zope asks for one.
 
 ## Comparing
 
@@ -40,9 +46,11 @@ ZInSync can't know who sits at the other server: it can't prevent the same perso
 | Only here, Only there | Exists on one side |
 | Other type | Same id, another type of object |
 | Unknown | Not equal, and there is no handler for this type, or the two servers have different ones |
-| Not compared | Belongs to one server: users, ZInSync objects, connections |
+| Not compared | Belongs to one server: users, Temporary Folders, ZInSync objects, connections |
 
 Type, content, properties, permission settings, proxy roles and the order in ordered folders count. Dates don't. Local roles are only mentioned.
+
+*Differences* also says when two values look equal but are stored as different types, such as the text `0` and the number `0`. Save the object again on the side where the type is wrong.
 
 ## Copying
 
@@ -55,6 +63,47 @@ Tick objects and choose the direction. You see a preview first. For folders:
 Tick an object that exists only at the destination to delete it there.
 
 A transfer is made completely or not at all. Deletions, and overwriting edits made at the destination, need a confirmation.
+
+## Local roles
+
+ZInSync never copies local roles: the same name can be another person on the other server. A new object belongs to the account used there. Zope also gives that account the local role *Owner*;
+ZInSync takes it away again if the original has no *Owner* at all. This needs version 1.1.0 on both servers.
+
+### Remove local roles
+
+1. *Compare*: select objects. To see objects that are equal too, let the page show everything.
+2. *Remove local roles of the selected objects*: *on this server* or on the other one.
+3. The list shows every local role of these objects and of everything in them. *Owner* is ticked; tick others only if you want to remove them too.
+4. *Preview*, then confirm. Nothing changes before that.
+
+- A user who has rights on an object only through a local role loses them.
+- Ownership itself (tab *Ownership* of an object) is something else and stays.
+- The account needs Zope's permission *Change permissions* on each object. On the other server, this server also needs the right *Change*, and *Approval* works as for copies.
+- *Undo* in the *History* of the server that was changed gives the roles back, and keeps roles that were added later.
+- The other server needs version 1.1.0 too. An older one answers that it doesn't know this operation.
+
+## Catalogs
+
+A ZCatalog is compared and copied with its indexes, columns, settings and the lexicons in it. **Its entries are not**: they point to objects of one server. So:
+
+- A new catalog is empty. Fill it with its tab *Find Objects*.
+- In a catalog that exists there, indexes that are equal keep their entries. New and changed ones start empty: use *Update Catalog* in its tab *Advanced*.
+- After a new or changed lexicon, use *Update Catalog* too.
+- Undoing a change of a catalog brings its settings, indexes and columns back, but not the entries of the indexes and columns that were changed or removed: use *Update Catalog* after it.
+- Adding a catalog needs the permission *Manage ZCatalogIndex Entries*, besides the one for adding catalogs.
+- The filters of a Topic index are expressions that Zope runs **without its usual protection**. Only an account with the role *Manager* can bring them, and the approval page shows them.
+
+Supported are all index types that come with Zope: Field, Keyword, Date, DateRange, Path, Topic, Boolean, UUID, Composite and ZCTextIndex. A catalog with an index of another product is *Unknown*, with
+the name of the index; only a complete copy takes it along, with its entries.
+
+## What is never copied
+
+| Object | Why | What to do |
+|---|---|---|
+| User folders (`acl_users`), also Pluggable Auth with its plugins | They decide who may log in. A copy would bring the passwords and managers of one server to the other, or lock you out | Set them up on each server. To move one on purpose, use *Import/Export* of the ZMI |
+| Temporary Folder | Its contents exist only in the memory of one server | Add it there by hand |
+
+A folder that holds one of them is copied without it, and the preview says so.
 
 ## Handlers: objects of other products
 
@@ -77,6 +126,8 @@ lists every type found in the folder and says where its handler comes from.
 
 ZInSync suggests *Never copy* for names such as `password`, `key` or `cache`, and doesn't show those values. **It can only go by the name:** look at each line. Never-copied values
 are not compared either, so they can differ without being reported.
+
+A value that can't be copied, such as an object of another product, is named, and you must tick that you know it. *Compare* and the preview name it too: equal then means equal without this value.
 
 If a new copy would start without a value, the page says so. Some products make such a value themselves when they need it, others fail. If you aren't sure, choose *Only when the object
 is new*.
@@ -106,7 +157,12 @@ The last resort, for objects that no handler can describe. The preview lists wha
 ## Undo
 
 *History*, on the server that was changed, has an *Undo…* button in each row that can be undone. It shows a preview too, and can itself be undone.
-Settings decide how many backups are kept.
+Settings decide how many backups are kept. The history keeps the last 500 transfers of each server. If the backups together are too large, the server with the largest share loses its oldest first.
+
+Undoing a deletion or replacement gives local roles back as they were. If there are others than *Owner*, the account needs the permission *Change permissions* there.
+
+After a change of the base folder in *Settings*, earlier transfers can't be undone any more, because their paths would mean other objects. The places where other servers may make changes stay the same
+folders. A server whose places are all outside the new base folder may not make any changes until you allow them again.
 
 ## Database connections and mail hosts
 
@@ -127,6 +183,7 @@ copy has none. The object you work with never takes part.
 | The pairing code isn't known there | Make a new code on one server and enter it on the other |
 | The connection was lost while the changes were made | *Ask again*: they were made completely or not at all |
 | It was changed meanwhile | Someone edited the object: compare again |
+| The other server doesn't know this operation | It has an older version: install the same one on both |
 | The two servers have different handlers | Send yours in the *Handlers* tab, or install the same version of the product on both |
 | Both ZInSync objects have the same identity | One is a copy of the other: *New identity* in *Servers*, then pair again |
 

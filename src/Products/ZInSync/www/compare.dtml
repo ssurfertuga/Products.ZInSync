@@ -143,6 +143,11 @@
 						</div>
 					</div>
 					<p class="form-help">You see a preview first. Nothing is changed until you confirm it.</p>
+					<p>
+						Remove local roles of the selected objects
+						<button type="submit" form="zinsync_select" formaction="<dtml-var here_url html_quote>/manage_roles" name="where" value="here" class="btn btn-sm btn-outline-secondary">on this server&#8230;</button>
+						<button type="submit" form="zinsync_select" formaction="<dtml-var here_url html_quote>/manage_roles" name="where" value="there" class="btn btn-sm btn-outline-secondary">on <dtml-var peer_title html_quote>&#8230;</button>
+					</p>
 					<dtml-comment>The box in the table head ticks all others.</dtml-comment>
 					<script>
 						document.getElementById("zinsync_all").addEventListener("change", function () {

@@ -12,6 +12,11 @@ from Products.ZInSync import handlers
 INSTALLED = all(importlib.util.find_spec(name) for name in ("Products.SiteReport", "Products.SocialPublisher"))
 
 
+def setUpModule():
+	from Testing.ZopeTestCase import layer
+	layer.ZopeLite.setUp()
+
+
 class Copies(test_zmi.Base):
 	"""ZInSync objects are copied only if the settings allow it, and without anything that belongs to a server."""
 

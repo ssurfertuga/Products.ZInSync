@@ -29,10 +29,12 @@ from Products.ZInSync.content import ENCODING_VERSION
 from Products.ZInSync.handler_pages import HandlerPages
 from Products.ZInSync.jobs import Jobs
 from Products.ZInSync.scripting import Scripting
+from Products.ZInSync.transfer import NoBaseFolder
 from Products.ZInSync.zmi import ManagementPages
 
 SCHEMA_VERSION = 3             # 2: _jobs, _history; 3: _own_handlers, _offers
 DEFAULT_ID = "zinsync"
+COMPARING = 600                # seconds for the list of objects of the other server
 SLOW = 180                     # seconds to wait at least while the other server checks or applies a transfer
 
 manage_addZInSyncForm = DTMLFile("www/add", globals())
@@ -67,7 +69,7 @@ def clean_entry(raw, parts):
 	entry["modified"] = float(stamp) if isinstance(stamp, (int, float)) and 0 <= stamp < 1e11 else 0.0
 	for name in ("denied", "folder", "exact"):
 		entry[name] = raw.get(name) is True
-	for name in ("excluded", "problem", "fingerprint", "roles"):
+	for name in ("excluded", "problem", "fingerprint", "roles", "why", "left_out"):
 		if raw.get(name):
 			entry[name] = _text(raw[name])
 	if isinstance(raw.get("order"), list):
@@ -94,6 +96,7 @@ class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 	_schema_version = 0
 
 	manage_options = (
+		{"label": "Overview", "action": "manage_overview"},
 		{"label": "Compare", "action": "manage_compare"},
 		{"label": "Approval", "action": "manage_approvals"},
 		{"label": "History", "action": "manage_history"},
@@ -144,9 +147,9 @@ class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 	@security.protected(view_management_screens)
 	@zpublish
 	def index_html(self, REQUEST=None):
-		"""Nothing to see on the website: managers go to the ZMI."""
+		"""Nothing to see on the website: managers go to the overview in the ZMI, everybody else is asked to log in."""
 		if REQUEST is not None:
-			REQUEST.RESPONSE.redirect(f"{self.absolute_url()}/manage_workspace")
+			REQUEST.RESPONSE.redirect(f"{self.absolute_url()}/manage_overview")
 		return ""
 
 	# Entry point for paired servers
@@ -165,7 +168,11 @@ class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 
 	def base(self):
 		"""The folder this object works in. Always the one that holds it, or one below."""
-		return compare.locate(aq_parent(aq_inner(self)), compare.split_path(self.base_path))
+		try:
+			return compare.locate(aq_parent(aq_inner(self)), compare.split_path(self.base_path))
+		except compare.NotFound:
+			# not NotFound: that would look like a folder without objects, and "Make it equal" would delete everything on the other side
+			raise NoBaseFolder(f"the base folder {self.base_path}, chosen in the settings of {self.title or self.getId()}, doesn't exist") from None
 
 	def peer(self, peer_id):
 		peer = self._peers.get(str(peer_id))
@@ -227,7 +234,10 @@ class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 	def _remote_entries(self, peer, path, recursive):
 		parts = compare.split_path(path)
 		entries, after = [], None
+		until = time.monotonic() + COMPARING
 		while True:
+			if time.monotonic() > until:
+				raise client.PeerError("the other server takes too long to list its objects: choose a folder further down")
 			answer = self.ask(peer, "compare", {
 				"path": path, "recursive": recursive, "after": after, "fingerprint": ENCODING_VERSION,
 			})
@@ -243,7 +253,7 @@ class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 			following = answer.get("next")
 			if following is None:
 				return entries
-			if not isinstance(following, str) or after is not None and compare.split_path(following) <= compare.split_path(after):
+			if not received or not isinstance(following, str) or after is not None and compare.split_path(following) <= compare.split_path(after):
 				raise client.PeerError("the answer can't be read")
 			after = following
 
@@ -269,6 +279,10 @@ class ZInSync(ManagementPages, HandlerPages, Scripting, Jobs, SimpleItem):
 			raise client.PeerError("this path exists on neither server")
 		rows = compare.compare(here, there, self._baselines_of(peer))
 		self._remember(peer, rows)
+		counts = {}
+		for row in rows:
+			counts[row["status"]] = counts.get(row["status"], 0) + 1
+		peer.last_comparison = (time.time(), path, tuple(sorted(counts.items())))
 		return rows
 
 	def _baselines_of(self, peer):

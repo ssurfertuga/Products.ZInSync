@@ -5,6 +5,7 @@ An action is a dictionary: path, action, class, type, source (fingerprint to arr
 """
 
 import logging
+import time
 
 import transaction
 from AccessControl import getSecurityManager
@@ -33,7 +34,9 @@ from Products.ZInSync.wire import encode
 from Products.ZInSync.wire import loaded_class
 
 LOG = logging.getLogger("Products.ZInSync")
+LISTING = 60                   # seconds for a list of local roles
 ADD, UPDATE, SWAP, DELETE = "add", "update", "swap", "delete"
+ROLES = "roles"                # only local roles are taken away, or given back by undoing that
 WHOLE = "whole"
 SELF, MERGE, REPLACE = "self", "update", "replace"
 MODES = (MERGE, REPLACE, SELF)
@@ -42,6 +45,10 @@ DANGEROUS = (DELETE, SWAP)
 
 class TransferError(Exception):
 	"""The transfer can't go on. Nothing was changed. The message is for the person at the ZMI."""
+
+
+class NoBaseFolder(TransferError, ValueError):
+	pass
 
 
 def key(path):
@@ -100,11 +107,13 @@ def build(source, dest, mode, baselines, selected, complete=()):
 				skipped.append({"path": path, "note": reason})
 			elif status != compare.SAME or _marks_below(s, path) != _marks_below(d, path):
 				conflict = y and any(baselines.get(p, mark) != mark for p, mark in {path: y["fingerprint"], **_marks_below(d, path)}.items())
-				actions.append({**_action(SWAP if y else ADD, path, x, y, conflict), "whole": True})
+				complete_one = {**_action(SWAP if y else ADD, path, x, y, conflict), "whole": True}
+				complete_one.pop("left_out", None)
+				actions.append(complete_one)
 			continue
 		blocked = x.get("excluded") or x.get("problem") or ("it may not be read" if x.get("denied") else "")
 		if not blocked and not x.get("exact"):
-			blocked = handlers.NO_HANDLER if status != compare.SAME else ""
+			blocked = (x.get("why") or handlers.NO_HANDLER) if status != compare.SAME else ""
 		if not blocked and y:
 			blocked = y.get("excluded") or ("it may not be read on the receiving server" if y.get("denied") else "")
 			if status == compare.UNKNOWN:
@@ -145,6 +154,8 @@ def _action(action, path, x, y, conflict):
 		result["source"] = x["fingerprint"]
 		if "order" in x:
 			result["order"] = x["order"]
+		if x.get("left_out") and action in (ADD, UPDATE, SWAP):
+			result["left_out"] = x["left_out"]
 	if y and action == UPDATE:
 		result["seen"] = y["fingerprint"]
 	return result
@@ -152,6 +163,8 @@ def _action(action, path, x, y, conflict):
 
 def clean_action(raw):
 	"""An action received from another server, reduced to what is expected."""
+	if isinstance(raw, dict) and raw.get("action") == ROLES and isinstance(raw.get("path"), str):
+		return {"path": "/".join(key(raw["path"])), "action": ROLES, "conflict": False, "remove": clean_roles(raw.get("remove"))}          # never "give"
 	if not isinstance(raw, dict) or raw.get("action") not in (ADD, UPDATE, SWAP, DELETE) or not isinstance(raw.get("path"), str):
 		raise TransferError("the received list of changes is not valid")
 	result = {"path": "/".join(key(raw["path"])), "action": raw["action"], "conflict": raw.get("conflict") is True}
@@ -165,6 +178,78 @@ def clean_action(raw):
 	if isinstance(raw.get("order"), list):
 		result["order"] = [i for i in raw["order"] if isinstance(i, str)]
 	return result
+
+
+def clean_roles(raw):
+	"""{user: [role]} from a form or another server."""
+	if not isinstance(raw, dict) or not 0 < len(raw) <= 100000:
+		raise TransferError("the list of local roles is not valid")
+	for user, names in raw.items():
+		if not isinstance(user, str) or not isinstance(names, list) or not 0 < len(names) <= 100 or not all(isinstance(n, str) for n in names):
+			raise TransferError("the list of local roles is not valid")
+	return {user: sorted(set(names)) for user, names in raw.items()}
+
+
+def roles_below(base, paths, limit, connections=False):
+	"""([{"path", "type", "roles"}] of the objects at paths and in them that have local roles, complete)."""
+	rows, until = [], time.monotonic() + LISTING
+	for path in top_paths(paths):
+		try:
+			obj = compare.locate(base, key(path), connections)
+		except compare.NotFound:
+			continue
+		for parts, item in _readable(obj, key(path), connections):
+			if time.monotonic() > until:
+				return rows, False
+			roles = handlers.local_roles(item)
+			if roles:
+				if len(rows) >= limit:
+					return rows, False
+				rows.append({"path": "/".join(parts), "type": str(getattr(aq_base(item), "meta_type", "")).strip(), "roles": roles})
+	return rows, True
+
+
+def _readable(obj, parts, connections):
+	"""(path, object) of obj and everything in it that may be read and doesn't belong to one server."""
+	if parts and handlers.excluded(obj, connections) or not compare.may_read(obj):
+		return
+	yield parts, obj
+	if handlers.is_folder(obj):
+		for name in sorted(str(i) for i in obj.objectIds()):
+			yield from _readable(obj._getOb(name), (*parts, name), connections)
+
+
+def _check_roles(base, action, parts, rules):
+	obj = _locate(base, parts, rules.connections)
+	reason = handlers.excluded(obj, rules.connections) if parts else ""
+	if reason:
+		raise CannotCopy(reason)
+	action["class"], action["type"] = class_name(obj), str(getattr(aq_base(obj), "meta_type", "")).strip()
+	rules.check_type(action["class"], action["type"])
+	if not compare.may_read(obj) or not allowed("Change permissions", obj):
+		raise CannotCopy("the account used there may not change local roles")
+	if callable(getattr(aq_base(obj), "__ac_local_roles__", None)):
+		raise CannotCopy("its product computes the local roles, so they can't be changed")
+	present = handlers.local_roles(obj)
+	if "give" not in action:
+		action["remove"] = {user: left for user, names in action["remove"].items() if (left := sorted(set(names) & set(present.get(user, ()))))}
+		if not action["remove"]:
+			raise CannotCopy("it doesn't have these local roles")
+	action["dest"] = fingerprint(present)
+
+
+def _change_roles(obj, action):
+	roles = {user: set(names) for user, names in handlers.local_roles(obj).items()}
+	for user, names in action.get("remove", {}).items():
+		roles[user] = roles.get(user, set()) - set(names)
+	for user, names in action.get("give", {}).items():
+		roles[user] = roles.get(user, set()) | set(names)
+	base = aq_base(obj)
+	roles = {user: sorted(names) for user, names in roles.items() if names}
+	if roles:
+		base.__ac_local_roles__ = roles
+	elif "__ac_local_roles__" in base.__dict__:
+		del base.__ac_local_roles__
 
 
 def mark_of(obj):
@@ -261,7 +346,7 @@ def check(base, actions, rules):
 			_check_one(base, action, parts, rules, added, removed)
 		except (CannotCopy, CannotCompare) as exc:
 			skipped.append({"path": path, "note": str(exc)})
-			if action["action"] != UPDATE:
+			if action["action"] not in (UPDATE, ROLES):
 				refused.add(path)            # a folder that isn't updated still exists: what is in it can be copied
 			continue
 		kept.append(action)
@@ -272,6 +357,9 @@ def _check_one(base, action, parts, rules, added, removed):
 	kind, path = action["action"], action["path"]
 	if not rules.covers(parts):
 		raise CannotCopy("the receiving server doesn't allow changes at this path")
+	if kind == ROLES:
+		_check_roles(base, action, parts, rules)
+		return
 	if kind in DANGEROUS and not rules.delete:
 		raise CannotCopy("the receiving server doesn't allow deleting or replacing by another type")
 	if not parts and kind != UPDATE:
@@ -303,7 +391,7 @@ def _check_one(base, action, parts, rules, added, removed):
 			raise CannotCopy("this id is not allowed")
 		if not handlers.is_folder(place) and not fresh:
 			raise CannotCopy("it would be inside something that is not a folder")
-		if not may_add(cls, place):
+		if not may_add(cls, place) or handler is not None and handler.add_permission and not allowed(handler.add_permission, place):
 			raise CannotCopy(f"the account used on the receiving server may not add objects of the type {cls.meta_type} there")
 	if kind == ADD:
 		if path in added:
@@ -379,13 +467,14 @@ def pack_object(writer, obj, path, keep=False, adding=False, complete=False):
 	if complete:
 		size, stream = whole.dump(obj, writer.limit, keep)
 		if keep:
-			whole.load(stream, type(aq_base(obj)))          # a backup that can't be read again is none
+			whole.load(stream, type(aq_base(obj)), backup=True)          # a backup that can't be read again is none
 			stream.seek(0)
 		record, chunks = {"path": path, "class": class_name(obj), "state": {}, "extra": encode({}), "whole": True}, iter(lambda: stream.read(1 << 20), b"")
 	else:
 		handler, _ = handlers.copy_handler(class_name(obj))
 		record = {"path": path, "class": class_name(obj), "state": handler.pack(obj, adding), "extra": encode(handler.pack_extra(obj))}
 		size, chunks = handler.data(aq_base(obj))
+	record["owner_role"] = any("Owner" in roles for roles in handlers.local_roles(obj).values())
 	if keep:
 		record["kept"] = {}
 		for name in KEPT:
@@ -455,7 +544,8 @@ def _apply(base, actions, stream, backup, limit, restoring, rules):
 				present = aq_base(container._getOb(parts[-1]))
 				before[action["path"]] = {name: present.__dict__[name] for name in KEPT if name in present.__dict__}
 			container._delObject(parts[-1])
-	waiting = {a["path"]: a for a in actions if a["action"] != DELETE}
+	waiting = {a["path"]: a for a in actions if a["action"] not in (DELETE, ROLES)}
+	unfinished = []
 	for record, data in package.read(stream):
 		action = waiting.pop(record["path"], None)
 		if action is None:
@@ -464,15 +554,23 @@ def _apply(base, actions, stream, backup, limit, restoring, rules):
 			if action.get("whole"):
 				_place_whole(base, action, record, data, restoring, rules)
 			else:
-				_place(base, action, record, data, restoring)
+				unfinished.append((action["path"], *_place(base, action, record, data, restoring)))
 		except (CannotCopy, CannotCompare) as exc:
 			raise TransferError(f"{action['path'] or 'base folder'}: {exc}") from None
 	if waiting:
 		raise TransferError(f"the package doesn't contain {sorted(waiting)[0]}")
+	for path, handler, extra in unfinished:
+		try:
+			handler.finish(compare.locate(base, key(path)), extra)
+		except (CannotCopy, CannotCompare) as exc:
+			raise TransferError(f"{path or 'base folder'}: {exc}") from None
 	for action in actions:
 		if action["action"] == DELETE:
 			continue
 		obj = compare.locate(base, key(action["path"]))
+		if action["action"] == ROLES:
+			_change_roles(obj, action)
+			continue
 		for name, value in before.get(action["path"], {}).items():
 			setattr(aq_base(obj), name, value)          # owner and local roles belong to this server
 		if action["path"] in positions:
@@ -495,6 +593,10 @@ def _prepare(base, actions, backup, limit, connections):
 			if kind == ADD:
 				continue
 			obj = compare.locate(base, parts, connections)
+			if kind == ROLES:
+				if fingerprint(handlers.local_roles(obj)) != action["dest"]:
+					raise TransferError(f"the local roles of {path or 'base folder'} were changed meanwhile: compare again")
+				continue
 			present = mark_of(obj) if kind == UPDATE else tree_mark(obj, parts, connections)
 			if present != action["dest"]:
 				raise TransferError(f"{path or 'base folder'} was changed on the receiving server meanwhile: compare again")
@@ -531,6 +633,13 @@ def _valid_name(cls, name):
 KEPT = ("_owner", "__ac_local_roles__")
 
 
+def _drop_new_owner(obj, record):
+	"""Zope gives whoever adds an object the local role Owner. That role goes, if the original has no Owner. Servers with older versions don't say whether it has."""
+	if record.get("owner_role") is False:
+		aq_base(obj).__dict__.pop("__ac_local_roles__", None)
+		aq_base(obj)._p_changed = True
+
+
 def _inside(obj):
 	"""Every object in a folder that isn't in its place yet, at any depth."""
 	if handlers.is_folder(obj):
@@ -544,7 +653,7 @@ def _place_whole(base, action, record, data, restoring, rules):
 	if record.get("class") != action["class"] or record.get("whole") is not True:
 		raise CannotCopy("the package contains another type")
 	parts = key(action["path"])
-	obj = whole.load(data, whole_class(action["class"]))
+	obj = whole.load(data, whole_class(action["class"]), backup=restoring)
 	if obj.getId() != parts[-1]:
 		raise CannotCopy("the package contains an object with another id")
 	owners = []
@@ -558,10 +667,12 @@ def _place_whole(base, action, record, data, restoring, rules):
 	_check_id(container, parts[-1])
 	container._setObject(parts[-1], obj)
 	if restoring:
+		_check_kept(container, record.get("kept"))
 		_set_kept(container._getOb(parts[-1]), record.get("kept"))
 		for item, owner in owners:          # adding it made them all acquire the owner
 			item._owner = owner
 		return
+	_drop_new_owner(container._getOb(parts[-1]), record)
 	for path, item in subtree(container._getOb(parts[-1]), parts, rules.connections):          # refuses users and what belongs to one server, whatever the sender says
 		rules.check_type(class_name(item), str(getattr(item, "meta_type", "")).strip())
 
@@ -586,11 +697,22 @@ def _place(base, action, record, data, restoring):
 	set_state(handler, cls, obj, state, adding=action["action"] != UPDATE)
 	handler.rebuild(obj, extra, data)
 	if restoring and action["action"] != UPDATE:          # an update didn't touch them: later changes stay
+		_check_kept(container, record.get("kept"))
 		_set_kept(obj, record.get("kept"))
+	elif action["action"] != UPDATE:
+		_drop_new_owner(obj, record)
 	if hasattr(aq_base(obj), "ZCacheable_invalidate"):
 		obj.ZCacheable_invalidate()
 	if action["action"] == UPDATE:
 		notify(ObjectModifiedEvent(obj))
+	return handler, extra
+
+
+def _check_kept(container, kept):
+	"""Undoing gives local roles back, also one that was taken from the person who undoes. So it needs the same right as giving them by hand. Owner comes with every new object."""
+	roles = decode(kept["__ac_local_roles__"]) if isinstance(kept, dict) and kept.get("__ac_local_roles__") else {}
+	if isinstance(roles, dict) and any(set(names) - {"Owner"} for names in roles.values()) and not allowed("Change permissions", container):
+		raise CannotCopy("undoing this gives local roles back, and your account may not change local roles there")
 
 
 def _check_security(obj, state):
@@ -615,12 +737,16 @@ def set_state(handler, cls, obj, state, adding=False):
 	for name in state:
 		if not _valid_name(cls, name) or name in kept:
 			raise CannotCopy(f"its attribute {name[:100]} is not allowed or collides with an object inside it")
+	own = {p.get("id") for p in getattr(cls, "_properties", ())}
 	for prop in state.get("_properties", ()):
-		if not isinstance(prop, dict) or not isinstance(prop.get("id"), str) or not _valid_name(cls, prop["id"]):
+		if not isinstance(prop, dict) or not isinstance(prop.get("id"), str) or not _valid_name(cls, prop["id"]) or prop["id"].startswith("_") and prop["id"] not in own:
+			# a permission or proxy roles defined as a property could be changed by anyone who may change properties
 			raise CannotCopy("its list of properties is not valid")
 	base._p_activate()
 	for name in list(base.__dict__):
 		if name.startswith("_v_") or name not in kept and name not in state:
+			if not adding and not name.startswith("_v_") and not _valid_name(cls, name):
+				raise CannotCopy(f"its attribute {name[:100]} exists only on the receiving server, and may protect it: remove it there by hand if it isn't needed")
 			delattr(base, name)
 	for name, value in state.items():
 		setattr(base, name, base if value is ITSELF else value)
@@ -631,12 +757,14 @@ def _set_kept(obj, kept):
 	for name in KEPT:
 		if isinstance(kept, dict) and name in kept:
 			setattr(base, name, decode(kept[name]))
+		elif isinstance(kept, dict) and name == "__ac_local_roles__" and name in base.__dict__:
+			delattr(base, name)          # it had none; Zope has just added one
 
 
 def _set_order(obj, wanted):
 	"""Ids that both sides have in the order of the source; the others stay behind them."""
-	present = [str(i) for i in obj.objectIds()]
-	known = [i for i in wanted if i in present]
+	present = {str(i): None for i in obj.objectIds()}
+	known = list(dict.fromkeys(i for i in wanted if i in present))
 	if known != [i for i in present if i in set(known)]:
 		obj.moveObjectsToTop(known)
 
@@ -651,19 +779,24 @@ def incoming(base, actions, stream, connections=False):
 	"""Rows {"action", "items"} for the person who approves: what the package would change. Nothing is changed.
 	items: [{"label", "lines" (a diff) or "value"}]. Values that may be secret are only named."""
 	records = {}
-	wanted = {a["path"] for a in actions[:MAX_SHOWN]}
+	wanted = {a["path"] for a in actions[:MAX_SHOWN] if a["action"] not in (DELETE, ROLES)}          # these have no content, whatever the package says
 	for record, data in package.read(stream):
 		if record["path"] in wanted:
 			records[record["path"]] = record, data.seek(0, 2)
 	rows, left = [], MAX_LINES
 	for action in actions[:MAX_SHOWN]:
 		record, size = records.get(action["path"], (None, 0))
-		items = []
+		items = [{"label": f"local roles of {user}", "lines": [], "value": ", ".join(names)} for user, names in sorted(action.get("remove", {}).items())]
 		if record is not None:
 			try:
 				items = _incoming_items(base, action, record, size, connections)
 			except (CannotCopy, CannotCompare, compare.NotFound) as exc:
 				items = [{"label": "problem", "lines": [], "value": str(exc)}]
+			except ConflictError:
+				raise
+			except Exception:
+				LOG.exception("what arrived for %s can't be shown", action["path"])
+				items = [{"label": "problem", "lines": [], "value": "its content is damaged and can't be shown: refuse this transfer"}]
 		for item in items:
 			if len(item["lines"]) > left:
 				item["lines"] = [*item["lines"][:left], {"kind": "place", "text": "… more lines are not shown"}]
@@ -684,7 +817,10 @@ def _incoming_items(base, action, record, size, connections):
 	items = []
 	for name in sorted(set(record["state"]) | set(present)):
 		raw, before = record["state"].get(name), present.get(name)
-		if raw == before or name == "_properties" and name in present:
+		if raw == before:
+			continue
+		if name == "_properties":
+			items.append({"label": "list of properties", "lines": [], "value": source.visible(", ".join(f"{p.get('id')} ({p.get('type', 'string')})" for p in handler.unpack(raw) or ()))})
 			continue
 		label = f"permission {names[name]}" if name in names else "proxy roles" if name == "_proxy_roles" else handler.labels.get(name, name)
 		value, old = handler.unpack(raw), handler.unpack(before)
@@ -693,16 +829,16 @@ def _incoming_items(base, action, record, size, connections):
 		elif value in (None, "", (), [], {}) and old in (None, "", (), [], {}):
 			continue
 		else:
-			items.append({"label": label, "lines": [], "value": "(not shown)" if handlers.is_secret(label) and name not in names else _brief(value)})
+			items.append({"label": label, "lines": [], "value": "(not shown)" if handler.secret(label) and name not in names else _brief(value)})
 	if record.get("extra") != present_extra and decode(record.get("extra")):
-		items.append({"label": handler.extra_label, "lines": [], "value": _brief(decode(record["extra"]))})
+		items.append({"label": handler.extra_label, "lines": [], "value": source.visible(handler.say_extra(decode(record["extra"])))})
 	if size or present_size:
 		items.append({"label": "data", "lines": [], "value": f"{size} bytes"})
 	return items
 
 
 def _brief(value):
-	text = ", ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else str(value)
+	text = source.visible(", ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else str(value))
 	return text if len(text) <= 300 else text[:300] + "…"
 
 
@@ -722,6 +858,11 @@ def build_restore(base, actions, index):
 			present = compare.locate(base, key(path))
 		except compare.NotFound:
 			pass
+		if kind == ROLES:
+			if present is not None:
+				undone = {"give": dict(action["remove"])} if "remove" in action else {"remove": dict(action["give"])}
+				result.append({"path": path, "action": ROLES, "conflict": False, **undone})
+			continue
 		if kind == ADD:
 			if present is not None and not any(a["action"] == DELETE and a["path"] in above(path) for a in result):
 				result.append({"path": path, "action": DELETE, "conflict": _differs(present, action)})

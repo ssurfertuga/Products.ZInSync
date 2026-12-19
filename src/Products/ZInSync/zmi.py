@@ -1,5 +1,6 @@
 """The ZMI pages of a ZInSync object."""
 
+import json
 import re
 import time
 from urllib.parse import urlencode
@@ -7,6 +8,9 @@ from urllib.parse import urlencode
 from AccessControl import ClassSecurityInfo
 from AccessControl import getSecurityManager
 from AccessControl.class_init import InitializeClass
+from Acquisition import aq_base
+from Acquisition import aq_inner
+from Acquisition import aq_parent
 from AccessControl.Permissions import view_management_screens
 from App.special_dtml import DTMLFile
 from DateTime import DateTime
@@ -50,6 +54,8 @@ class ManagementPages:
 	_compare_page = DTMLFile("www/compare", globals())
 	_differences_page = DTMLFile("www/differences", globals())
 	_transfer_page = DTMLFile("www/transfer", globals())
+	_roles_page = DTMLFile("www/roles", globals())
+	_overview_page = DTMLFile("www/overview", globals())
 	_history_page = DTMLFile("www/history", globals())
 	_approvals_page = DTMLFile("www/approvals", globals())
 	_approval_page = DTMLFile("www/approval", globals())
@@ -73,6 +79,42 @@ class ManagementPages:
 			{"p_id": p.id, "p_title": p.title, "p_chosen": p.id == chosen, "p_plain": p.address.startswith("http://")}
 			for p in self._peers.values() if p.address and p.enabled
 		]
+
+	# Overview
+
+	@security.protected(view_management_screens)
+	@zpublish
+	def manage_overview(self, REQUEST):
+		"""Servers, last comparisons and last transfers: to each only what they may see in the other tabs."""
+		self._upgrade()
+		may_compare, may_transfer = self._may(permissions.COMPARE), self._may(permissions.TRANSFER)
+		servers = []
+		for peer in self._peers.values() if may_compare else ():
+			row = self._peer_rights(peer)
+			stamp, path, counts = peer.last_comparison or (0, "", ())
+			servers.append({
+				"v_title": peer.title, "v_enabled": peer.enabled, "v_rights": row or "nothing", "v_when": when(stamp), "v_path": path or "(base folder)", "v_counts": self._count_rows(dict(counts)),
+				"v_link": f"{self.absolute_url()}/manage_server?{urlencode({'server': peer.id})}" if self._may(permissions.MANAGE_PEERS) else "",
+				"v_compare": self._link("manage_compare", peer, path, {"show_all": False, "deep": True}) if peer.enabled and peer.address else "",
+			})
+		entries = [self._entry_row(n, self._history[n]) for n, _ in zip(reversed(list(self._history)), range(5))] if may_transfer else []
+		waiting = len(self.waiting_jobs()) if self._may(permissions.APPROVE) else 0
+		unfinished = sum(1 for j in self._jobs.values() if j.kind == jobs.PUSH and j.state in (jobs.WAITING, jobs.UNSURE)) if may_transfer else 0
+		return self._page(
+			"_overview_page", REQUEST, "Overview", servers=servers, entries=entries, may_compare=may_compare, may_transfer=may_transfer,
+			waiting=f"{waiting} {'transfer' if waiting == 1 else 'transfers'}" if waiting else "", unfinished=f"{unfinished} {'transfer' if unfinished == 1 else 'transfers'}" if unfinished else "",
+		)
+
+	security.declarePrivate("_count_rows", "_peer_rights")
+
+	def _count_rows(self, counts):
+		return [
+			{"c_label": compare.STATUS[s][0], "c_help": compare.STATUS[s][1], "c_badge": BADGES[s], "c_number": counts[s]}
+			for s in compare.STATUS_ORDER if s in counts
+		]
+
+	def _peer_rights(self, peer):
+		return ", ".join(w for r, w in (("read", "compare"), ("copy", "copy from here"), ("write", "change"), ("delete", "delete"), ("whole", "send complete copies")) if getattr(peer, f"may_{r}"))
 
 	# Compare
 
@@ -115,10 +157,7 @@ class ManagementPages:
 		counts = {}
 		for row in rows:
 			counts[row["status"]] = counts.get(row["status"], 0) + 1
-		values["counts"] = [
-			{"c_label": compare.STATUS[s][0], "c_help": compare.STATUS[s][1], "c_badge": BADGES[s], "c_number": counts[s]}
-			for s in compare.STATUS_ORDER if s in counts
-		]
+		values["counts"] = self._count_rows(counts)
 		values["all_same"] = all(row["status"] in QUIET and not row["note"] or row["status"] == compare.NOT_COMPARED for row in rows)
 		shown = rows if values["show_all"] else [
 			r for r in rows if r["status"] not in QUIET or r["status"] == compare.SAME and r["note"]
@@ -197,26 +236,88 @@ class ManagementPages:
 			return self._page("_transfer_page", REQUEST, "Compare", job=[], page_error=self._say(exc) + " Nothing was changed.")
 		return self._to_job(REQUEST, job)
 
-	security.declarePrivate("_to_job", "_job_row", "_action_rows", "_transfer")
+	@security.protected(permissions.TRANSFER)
+	@zpublish(methods="POST")
+	def manage_roles(self, REQUEST, server="", paths=(), where=""):
+		"""The local roles of the selected objects, on one of the two servers. Changes nothing."""
+		self._check_form(REQUEST)
+		self._upgrade()
+		paths = [p for p in ([paths] if isinstance(paths, str) else paths) if isinstance(p, str)]
+		try:
+			peer = self.peer(_string(server))
+			if not paths:
+				raise ValueError("select at least one object")
+			return self._roles(REQUEST, peer, where == "there", paths)
+		except (client.PeerError, TransferError, ValueError) as exc:
+			return self._page("_transfer_page", REQUEST, "Compare", job=[], page_error=self._say(exc) + " Nothing was changed.")
+
+	security.declarePrivate("_roles")
+
+	def _roles(self, REQUEST, peer, there, paths):
+		found, complete = self.roles_on(peer if there else None, paths)
+		rows = []
+		for row in found:
+			for user, names in sorted(row["roles"].items()):
+				for name in names:
+					rows.append({"l_path": row["path"] or "(base folder)", "l_type": row["type"], "l_user": user, "l_role": name, "l_owner": name == "Owner", "l_value": json.dumps([row["path"], user, name])})
+		return self._page(
+			"_roles_page", REQUEST, "Compare", rows=rows[:MAX_ROWS], more=not complete or len(rows) > MAX_ROWS, server=peer.id, where="there" if there else "here", where_title=peer.title if there else "this server",
+			back=self._link("manage_compare", peer, "", {"show_all": False, "deep": True}),
+		)
+
+	@security.protected(permissions.TRANSFER)
+	@zpublish(methods="POST")
+	def manage_prepareRoles(self, REQUEST, server="", where="", roles=()):
+		"""Show what removing the ticked local roles would change. Changes nothing."""
+		self._check_form(REQUEST)
+		self._upgrade()
+		try:
+			peer, changes = self.peer(_string(server)), {}
+			for text in [roles] if isinstance(roles, str) else roles:
+				item = json.loads(text) if isinstance(text, str) else None
+				if not isinstance(item, list) or len(item) != 3 or not all(isinstance(v, str) for v in item):
+					raise ValueError("the form is not valid")
+				changes.setdefault(item[0], {}).setdefault(item[1], []).append(item[2])
+			job = self.start_roles(peer if where == "there" else None, changes, peer.id)
+		except (client.PeerError, TransferError, ValueError) as exc:
+			return self._page("_transfer_page", REQUEST, "Compare", job=[], page_error=self._say(exc) + " Nothing was changed.")
+		return self._to_job(REQUEST, job)
+
+	security.declarePrivate("_to_job", "_action_note", "_advice", "_job_row", "_action_rows", "_transfer")
 
 	def _to_job(self, REQUEST, job):
 		REQUEST.RESPONSE.redirect(f"{self.absolute_url()}/manage_transfer?{urlencode({'job': job.id})}", status=303)
 		return ""
 
 	def _action_rows(self, actions):
-		words = {transfer.ADD: "Add", transfer.UPDATE: "Update", transfer.SWAP: "Replace", transfer.DELETE: "Delete", "": "Copied"}
-		badges = {transfer.ADD: "badge-success", transfer.UPDATE: "badge-primary", transfer.SWAP: "badge-danger", transfer.DELETE: "badge-danger"}
+		words = {transfer.ADD: "Add", transfer.UPDATE: "Update", transfer.SWAP: "Replace", transfer.DELETE: "Delete", transfer.ROLES: "Remove local roles", "": "Copied"}
+		badges = {transfer.ADD: "badge-success", transfer.UPDATE: "badge-primary", transfer.SWAP: "badge-danger", transfer.DELETE: "badge-danger", transfer.ROLES: "badge-primary"}
 		ordered = sorted(actions, key=lambda a: (a["action"] not in transfer.DANGEROUS, not a.get("conflict")))
 		return [{
-			"a_path": a["path"] or "(base folder)", "a_type": a.get("type", ""), "a_word": words[a["action"]] + (" completely" if a.get("whole") and a["action"] in (transfer.ADD, transfer.SWAP) else ""), "a_badge": badges.get(a["action"], "badge-secondary"),
-			"a_conflict": bool(a.get("conflict")), "a_inside": a.get("inside", 0),
+			"a_path": a["path"] or "(base folder)", "a_type": a.get("type", ""), "a_word": "Give back local roles" if "give" in a else words[a["action"]] + (" completely" if a.get("whole") and a["action"] in (transfer.ADD, transfer.SWAP) else ""), "a_badge": badges.get(a["action"], "badge-secondary"),
+			"a_conflict": bool(a.get("conflict")), "a_inside": a.get("inside", 0), "a_note": self._action_note(a),
 		} for a in ordered[:MAX_ROWS]]
+
+	def _action_note(self, action):
+		roles = action.get("remove") or action.get("give")
+		if roles:
+			return "; ".join(f"{user}: {', '.join(names)}" for user, names in sorted(roles.items()))
+		return f"without {action['left_out']}, which can't be copied" if action.get("left_out") else ""
+
+	def _advice(self, job):
+		"""What is left to do by hand, from the handlers of what is copied."""
+		names = {a.get("class", "") for a in job.actions if a["action"] in (transfer.ADD, transfer.UPDATE, transfer.SWAP) and not a.get("whole")}
+		found = {handlers.registry()[n].advice for n in names if n in handlers.registry()} - {""}
+		return [{"n_text": self._say(text)} for text in sorted(found)]
 
 	def _job_row(self, job):
 		peer = self._peers.get(job.peer_id)
 		title = peer.title if peer is not None else "a removed server"
 		number = {k: sum(1 for a in job.actions if a["action"] == k) for k in (transfer.ADD, transfer.UPDATE, transfer.SWAP, transfer.DELETE)}
 		words = [f"{number[k]} {w}" for k, w in ((transfer.ADD, "added"), (transfer.UPDATE, "updated"), (transfer.SWAP, "replaced"), (transfer.DELETE, "deleted")) if number[k]]
+		given, taken = (sum(1 for a in job.actions if name in a) for name in ("give", "remove"))
+		words += [f"local roles {what} {n} {'object' if n == 1 else 'objects'}" for n, what in ((taken, "removed from"), (given, "given back to")) if n]
+		started = self._peers.get(job.compared) or peer
 		percent = 0
 		if job.size:
 			percent = min(99, int(100 * (job.count * job.part if job.kind == jobs.PUSH else job.received) / job.size))
@@ -230,7 +331,8 @@ class ManagementPages:
 			"j_whole": any(a.get("whole") for a in job.actions), "j_offer": job.state == jobs.PREVIEW and job.kind != jobs.RESTORE and any(s.get("whole") for s in job.skipped[:MAX_ROWS]),
 			"j_peer": job.peer_id, "j_kind": job.kind, "j_mode": job.mode, "j_roots": [{"o_path": p} for p in job.roots], "j_complete": [{"o_path": p} for p in job.complete],
 			"j_need_delete": bool(number[transfer.DELETE] or number[transfer.SWAP]), "j_need_conflict": any(a.get("conflict") for a in job.actions),
-			"j_back": f"{self.absolute_url()}/manage_compare" + (f"?{urlencode({'server': job.peer_id, 'deep': '1'})}" if peer is not None and peer.address else ""),
+			"j_back": f"{self.absolute_url()}/manage_compare" + (f"?{urlencode({'server': started.id, 'deep': '1'})}" if started is not None and started.address else ""),
+			"j_roles": bool(job.actions) and all(a["action"] == transfer.ROLES for a in job.actions) or job.kind == jobs.HERE, "j_advice": self._advice(job) if job.state in (jobs.PREVIEW, jobs.DONE, jobs.WAITING) else [],
 			"j_restore": job.kind == jobs.RESTORE, "j_entry": f"{self.absolute_url()}/manage_historyEntry?{urlencode({'entry': job.entry_id})}",
 		}
 
@@ -243,7 +345,7 @@ class ManagementPages:
 		"""One transfer: preview, progress or result."""
 		self._upgrade()
 		try:
-			found = self._job(job, jobs.PUSH, jobs.PULL, jobs.RESTORE)
+			found = self._job(job, *jobs.STARTED_HERE)
 		except TransferError as exc:
 			return self._page("_transfer_page", REQUEST, "Compare", job=[], page_error=self._say(exc))
 		return self._transfer(REQUEST, found)
@@ -254,7 +356,7 @@ class ManagementPages:
 		"""Start a transfer, or continue it."""
 		self._check_form(REQUEST)
 		try:
-			found = self._job(job, jobs.PUSH, jobs.PULL, jobs.RESTORE)
+			found = self._job(job, *jobs.STARTED_HERE)
 		except TransferError as exc:
 			return self._page("_transfer_page", REQUEST, "Compare", job=[], page_error=self._say(exc))
 		try:
@@ -277,7 +379,7 @@ class ManagementPages:
 		"""Drop a transfer that has not changed anything yet."""
 		self._check_form(REQUEST)
 		try:
-			found = self._job(job, jobs.PUSH, jobs.PULL, jobs.RESTORE)
+			found = self._job(job, *jobs.STARTED_HERE)
 			back = self._job_row(found)["j_back"]
 			self.cancel(found)
 		except (client.PeerError, TransferError, ValueError) as exc:
@@ -294,13 +396,15 @@ class ManagementPages:
 			jobs.PUSH: f"Copied to {entry.peer_title}", jobs.PULL: f"Copied here from {entry.peer_title}", jobs.RESTORE: "Restored from a backup",
 			jobs.RECEIVE: f"Copied here by {entry.peer_title}", jobs.SEND: f"Fetched by {entry.peer_title}",
 		}
+		if entry.actions and all(a["action"] == transfer.ROLES for a in entry.actions) and entry.kind != jobs.RESTORE:
+			kinds = {jobs.HERE: "Local roles removed here", jobs.PUSH: f"Local roles removed on {entry.peer_title}", jobs.RECEIVE: f"Local roles removed here by {entry.peer_title}"}
 		here = entry.kind not in (jobs.PUSH, jobs.SEND)
 		done = entry.state == jobs.DONE
 		return {
 			"h_number": number, "h_when": when(entry.time), "h_kind": kinds.get(entry.kind, ""), "h_user": entry.user + (f", decided by {entry.approved_by}" if entry.approved_by else ""), "h_count": len(entry.actions),
 			"h_done": done, "h_message": entry.message, "h_link": f"{self.absolute_url()}/manage_historyEntry?{urlencode({'entry': number})}",
-			"h_restore": done and here and (entry.backup is not None or all(a["action"] == transfer.ADD for a in entry.actions)),
-			"h_expired": done and here and entry.backup is None and any(a["action"] != transfer.ADD for a in entry.actions),
+			"h_restore": done and here and not entry.expired and (entry.backup is not None or all(a["action"] in (transfer.ADD, transfer.ROLES) for a in entry.actions)),
+			"h_expired": done and here and (entry.expired or entry.backup is None) and any(a["action"] not in (transfer.ADD, transfer.ROLES) for a in entry.actions),
 			"h_size": f"{max(1, round(entry.backup_size / 1024))} KB" if entry.backup is not None else "",
 		}
 
@@ -346,7 +450,11 @@ class ManagementPages:
 
 	def _approval(self, REQUEST, job, page_error=""):
 		rows = []
-		for row in self.incoming(job):
+		try:
+			incoming = self.incoming(job)
+		except (TransferError, transfer.CannotCopy) as exc:
+			incoming, page_error = [], self._say(exc)
+		for row in incoming:
 			shown = self._action_rows([row["action"]])[0]
 			shown["a_items"] = [{"i_label": i["label"], "i_value": i["value"], "i_lines": [{"l_kind": n["kind"], "l_text": n["text"]} for n in i["lines"]]} for i in row["items"]]
 			rows.append(shown)
@@ -423,7 +531,7 @@ class ManagementPages:
 		return {
 			"p_id": peer.id, "p_title": peer.title, "p_address": peer.address, "p_enabled": peer.enabled,
 			"p_may_read": peer.may_read, "p_may_copy": peer.may_copy, "p_may_write": peer.may_write, "p_may_delete": peer.may_delete, "p_may_whole": peer.may_whole,
-			"p_rights": ", ".join(w for r, w in (("read", "compare"), ("copy", "copy from here"), ("write", "change"), ("delete", "delete"), ("whole", "send complete copies")) if getattr(peer, f"may_{r}")),
+			"p_rights": self._peer_rights(peer),
 			"p_paths": "\n".join(peer.write_paths), "p_limited": peer.write_types is not None, "p_types": self._type_rows(peer), "p_user": peer.user_id, "p_allow_http": peer.allow_http, "p_approval": peer.needs_approval,
 			"p_plain": peer.address.startswith("http://"), "p_waiting": bool(peer.next_key), "p_seen": when(peer.last_seen),
 			"p_link": f"{self.absolute_url()}/manage_server?{urlencode({'server': peer.id})}",
@@ -518,9 +626,10 @@ class ManagementPages:
 		if user is None:
 			raise ValueError(f"there is no user {name} in the user folders from here up to the root")
 		mine = getSecurityManager().getUser()
-		roles, my_roles = set(user.getRolesInContext(self)), set(mine.getRolesInContext(self))
-		if not roles <= my_roles | {"Anonymous", "Authenticated"} and "Manager" not in my_roles:
-			raise ValueError(f"{name} has roles here that you don't have, so you can't choose this account")
+		if "Manager" not in mine.getRolesInContext(self):
+			# roles can differ in every folder, so equal roles here say nothing about the folders below
+			if mine.getId() != user.getId() or aq_base(aq_parent(aq_inner(mine))) is not aq_base(aq_parent(aq_inner(user))):
+				raise ValueError("without the role Manager here you can choose only your own account")
 		return folder, name
 
 	@security.protected(permissions.MANAGE_PEERS)
@@ -628,6 +737,12 @@ class ManagementPages:
 		del self._peers[peer.id]
 		if peer.id in self._baselines:
 			del self._baselines[peer.id]
+		self._upgrade()
+		# another server added later can get the same id
+		for job in [j for j in self._jobs.values() if j.peer_id == peer.id]:
+			self._drop_job(job)
+		for number in [n for n in self._offers if n.startswith(f"{peer.id} ")]:
+			del self._offers[number]
 		return self._servers(REQUEST, page_message=f"{peer.title} removed.")
 
 	@security.protected(permissions.MANAGE_PEERS)
@@ -671,7 +786,7 @@ class ManagementPages:
 			try:
 				seconds, number = int(timeout), int(max_objects)
 				part, largest, count, kept = int(part_kb or self.part_kb), int(max_transfer_mb or self.max_transfer_mb), int(backup_count or self.backup_count), int(backup_mb or self.backup_mb)
-			except ValueError:
+			except (ValueError, TypeError):
 				raise ValueError("enter whole numbers") from None
 			if not 5 <= seconds <= 600 or not 1 <= number <= 1000000:
 				raise ValueError("the waiting time must be 5 to 600 seconds, the limit 1 to 1000000 objects")
@@ -679,18 +794,39 @@ class ManagementPages:
 				raise ValueError("a part must have 16 to 4096 KB, a transfer 1 to 10000 MB, backups 1 to 1000 per server and 1 to 100000 MB in all")
 		except ValueError as exc:
 			return self._settings(REQUEST, page_error=self._say(exc) + " Nothing was saved.")
-		path = "/".join(parts)
+		path, stopped = "/".join(parts), []
 		if path != self.base_path:
 			# their paths were relative to the previous base
 			self._upgrade()
 			self._baselines.clear()
 			self._jobs.clear()
 			for entry in self._history.values():
-				entry.backup, entry.backup_size, entry.index = None, 0, ()
+				self._drop_backup(entry)
+				entry.expired = True
+			stopped = self._move_limits(compare.split_path(self.base_path), parts)
 		self.part_kb, self.max_transfer_mb, self.backup_count, self.backup_mb = part, largest, count, kept
 		self.connections, self.zinsyncs = bool(connections), bool(zinsyncs)
 		self.title, self.base_path, self.timeout, self.max_objects = _string(title)[:200], path, seconds, number
-		return self._settings(REQUEST, page_message="Saved.")
+		return self._settings(REQUEST, page_message="Saved." + (f" The places where these servers may make changes are outside the new base folder, so they may not make any now: {', '.join(stopped)}." if stopped else ""))
+
+	security.declarePrivate("_move_limits")
+
+	def _move_limits(self, old, new):
+		"""Where other servers may write was relative to the previous base folder: it stays the same place. Returns the names of those that have none left."""
+		stopped = []
+		for peer in self._peers.values():
+			peer.last_comparison = None
+			if peer.write_paths:
+				places = [old + compare.split_path(path) for path in peer.write_paths]
+				inside = ["/".join(place[len(new):]) for place in places if place[:len(new)] == new or new[:len(place)] == place]
+				if "" in inside:
+					peer.write_paths = ()          # the whole new base folder
+				elif inside:
+					peer.write_paths = tuple(inside)
+				else:
+					peer.may_write = peer.may_delete = False
+					stopped.append(peer.title)
+		return stopped
 
 	@security.protected(view_management_screens)
 	@zpublish

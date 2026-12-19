@@ -64,6 +64,21 @@ class DescribedHandler(TypeHandler):
 		left_out = json.dumps([sorted(self.own), sorted(self.only_new)]).encode()
 		self.method = "own-" + hashlib.sha256(left_out).hexdigest()[:12]
 
+		self._copyable = {}
+
+	def left_out(self, obj):
+		"""Tried with the first object that has the value; the others of this type are alike."""
+		base = aq_base(obj)
+		for name, value in clean_state(base.__getstate__()).items():
+			if name in self.own and not self._copyable.get(name):
+				try:
+					if aq_base(value) is not base:
+						encode(value, _SameProduct(self.classes[0]), base)
+					self._copyable[name] = "yes"
+				except CannotCopy:
+					self._copyable[name] = "no"
+		return sorted(n for n, answer in self._copyable.items() if answer == "no" and n in base.__dict__)
+
 	@property
 	def change_permission(self):
 		return type_permission(loaded_class(self.classes[0])) or "Manage properties"
@@ -126,7 +141,7 @@ def clean(raw):
 			raise ValueError("inner objects must belong to the same product")
 	return {
 		"class": name, "type": str(raw.get("type", ""))[:200], "folder": raw.get("folder") is True, "values": dict(sorted(values.items())),
-		"texts": sorted(t for t in texts if values.get(t) == ALWAYS), "inner": sorted(set(inner)),
+		"texts": sorted({t for t in texts if isinstance(t, str) and values.get(t) == ALWAYS}), "inner": sorted(set(inner)),
 	}
 
 
@@ -252,7 +267,7 @@ def look(name, found, present=None):
 
 
 def trial(description, found):
-	"""([problem], [value that a new copy starts without]). Copies each object in memory and compares; nothing is stored."""
+	"""([problem], [value that a new copy starts without, or that can't be copied]). Copies each object in memory and compares; nothing is stored."""
 	handler = DescribedHandler(description)
 	cls = loaded_class(description["class"])
 	problems, missing = [], set()
@@ -269,7 +284,7 @@ def trial(description, found):
 				names = sorted(n for n, v in handler.content(obj).items() if plain(handler.content(copy).get(n)) != plain(v))
 				problems.append(f"{where}: the test copy is not equal ({', '.join(names)})")
 			here = clean_state(aq_base(obj).__getstate__())
-			missing |= {n for n in handler.own if n in here and not hasattr(aq_base(copy), n)}
+			missing |= {n for n in handler.own if n in here and not hasattr(aq_base(copy), n)} | set(handler.left_out(obj))
 		except (CannotCopy, CannotCompare) as exc:
 			problems.append(f"{where}: {exc}")
 		except Exception as exc:

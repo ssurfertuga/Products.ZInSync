@@ -12,6 +12,7 @@ import time
 from AccessControl.SecurityManagement import getSecurityManager
 from AccessControl.SecurityManagement import newSecurityManager
 from AccessControl.SecurityManagement import setSecurityManager
+import transaction
 from zExceptions import Unauthorized
 from ZODB.POSException import ConflictError
 
@@ -87,7 +88,7 @@ def op_offer(zinsync, peer, data):
 # operation -> (function, the right the peer needs)
 OPERATIONS = {
 	"hello": (op_hello, None),
-	"compare": (op_compare, "may_read"), "source": (op_source, "may_read"),
+	"compare": (op_compare, "may_read"), "source": (op_source, "may_read"), "roles": (jobs.op_roles, "may_read"),
 	"export": (jobs.op_export, "may_copy"), "fetch": (jobs.op_fetch, "may_copy"),
 	"handlers": (op_handlers, "may_read"), "offer": (op_offer, "may_read"),
 	"plan": (jobs.op_plan, "may_write"), "part": (jobs.op_part, "may_write"), "apply": (jobs.op_apply, "may_write"),
@@ -145,13 +146,17 @@ def handle(zinsync, request):
 	except jobs.TransferError as exc:
 		status, result = 409, {"error": str(exc)}
 	except compare.NotFound:
+		transaction.abort()
 		status, result = 404, {"error": "not-found"}
 	except Unauthorized:
+		transaction.abort()
 		status, result = 403, {"error": "the account used for this server may not read that object"}
 	except ValueError as exc:
+		transaction.abort()
 		status, result = 400, {"error": f"the request is not valid: {exc}"}
 	except Exception as exc:
 		LOG.exception("request of %s failed", peer.id)
+		transaction.abort()          # this is an answer, not an error, to Zope: it would store what was half done
 		status, result = 500, {"error": f"the other server had an internal error ({type(exc).__name__}): see its event log"}
 	raw = json.dumps(result).encode()
 	response.setStatus(status, lock=1)

@@ -93,10 +93,11 @@ reported at the right place. A 3 MB file took 0.03 s.
 ### 3.4 Types in version 1
 
 Folder, Folder (Ordered), BTreeFolder2, DTML Method, DTML Document, Python Script, Page Template, File, Image,
-Z SQL Method, External Method (the object only, not its file on disk).
+Z SQL Method, External Method (the object only, not its file on disk). Since 1.1.0 ZCatalog and the lexicon of its text indexes: indexes are described by type and settings and made
+again there; entries stay where they are, because they are numbers and paths of one database.
 
-Never transferred by default: user folders, ZInSync objects, database connections and mail hosts. They hold
-passwords or settings of one server. All but user folders take part if the settings of both servers allow it. A ZInSync object then travels without servers, keys and history, and never
+Never transferred: user folders, Pluggable Auth included, and Temporary Folders, which exist in the memory of one server. Not by default: ZInSync objects, database connections and mail hosts. They hold
+passwords or settings of one server. They take part if the settings of both servers allow it. A ZInSync object then travels without servers, keys and history, and never
 the one at work.
 
 ### 3.5 Diff
@@ -115,6 +116,7 @@ objects are part of it. It is data, so it needs no restart and can be sent to th
 - Inner classes must belong to the same product as the type.
 - It is saved only if a copy of each object found, made in memory, has equal content.
 - An attribute missing in the description makes the type "unknown" and names it, so nothing is forgotten silently.
+- A value that no description can copy is named in the trial, in the comparison and in the preview.
 - The fingerprint starts with a mark of what is left out. Two servers with different descriptions see "unknown", not "different". A baseline made with another description isn't used.
 - A new object is made by its own constructor if an id is enough for it, so values that are never copied get a fresh start.
 
@@ -148,8 +150,12 @@ An object that exists only on the destination is deleted when it is selected its
 ### 4.2 Kept on the destination
 
 Owner and local roles, and the position of a replaced object. In an ordered folder the ids both sides have get the order of the source;
-the others stay behind them. A new object belongs to the account that makes the change (section 5.2). An updated object stays the same
+the others stay behind them. A new object belongs to the account that makes the change (section 5.2); the local role *Owner* that Zope gives it stays only if the
+original has an *Owner*. The package says that with yes or no, without names. An updated object stays the same
 database object, so Zope's own history and undo keep working.
+
+Local roles are never copied. They can be **removed**, here or on the other server: an action of its own with the user and the roles to take away, which goes through the same check, approval, history and
+undo as a transfer, without a package. Another server can only take roles away, never give any: only an undo gives them back, from the history of the server itself.
 
 ### 4.3 When something goes wrong
 
@@ -250,6 +256,20 @@ those of the approver, and everything is checked again.
 **What this does not do:** a peer allowed to write can still send a Python Script or a template, which is code by
 purpose. Zope restricts what those may do by their owner. Pair only with servers you trust that far.
 
+Found in the review before 1.1.0, each with a test in `tests/test_attacks.py`:
+
+- No object twice in a package, and no content for deletions and local roles: what the approver sees is what is used.
+- Filters of a Topic index are code without protection: only with the role Manager, and shown for approval.
+- Every object in a complete copy is checked, not only those the folders list.
+- A pickle can call and change whatever it can name. Received complete copies are read by `whole._StrictReader`, which refuses both, except for harmless types. The fast reader is only for backups.
+- Properties can't have the names of permissions, proxy roles or other attributes with a leading underscore, unless the class defines them itself.
+- Without the role Manager, only the own account can be chosen for another server: roles can differ in every folder.
+- A missing base folder is an error, never an empty folder.
+- Nothing that protects an object at the destination is removed by an update.
+- Each server has its own share of history, backups and waiting handlers.
+- Everything another server can make long has a limit in time or number: answers, lists, parts, comparing lines.
+- An unexpected error undoes the whole request, because a signed answer would otherwise let Zope store what was half done.
+
 ### 5.5 Other
 
 - The network entry point answers unsigned requests with the same short refusal, whatever the path, and limits their size before reading the body.
@@ -269,6 +289,7 @@ received is unpickled except complete copies (4.6), and no operation can name a 
 | `hello` | Versions of protocol, ZInSync, fingerprint, Zope and Python; what this peer may do |
 | `compare` | Fingerprints below a path, whole tree in pages (ZSyncer needed one request per folder) |
 | `source` | Text of one object for the diff |
+| `roles` | Local roles of some objects and of everything in them |
 | `plan` | Check a list of changes; returns what is accepted, what not and why |
 | `part` | Receive one part |
 | `apply` | Make the changes of a plan whose parts have all arrived. Repeating it returns the first result |
@@ -281,6 +302,7 @@ received is unpickled except complete copies (4.6), and no operation can name a 
 
 ## 7. ZMI pages
 
+0. **Overview:** servers, last comparisons, what waits, last transfers; each part only with the permission of its tab. The address of the object leads here.
 1. **Compare:** choose a peer, browse folders, filter by status (default: only differences), select, then Push or
    Pull. Colour is never the only sign of a status.
 2. **Preview:** the plan in words and numbers: "3 updated, 1 added, 2 deleted on *name of peer*".

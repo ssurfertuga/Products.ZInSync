@@ -15,12 +15,18 @@
 		</dtml-unless>
 		<dtml-in job mapping>
 			<dtml-if j_preview>
-				<h3>Preview: from <dtml-var j_from html_quote> to <dtml-var j_where html_quote></h3>
+				<dtml-if j_roles>
+					<h3>Preview: local roles on <dtml-var j_where html_quote></h3>
+				<dtml-else>
+					<h3>Preview: from <dtml-var j_from html_quote> to <dtml-var j_where html_quote></h3>
+				</dtml-if>
 				<dtml-if j_any>
 					<p><strong><dtml-var j_summary html_quote></strong> on <dtml-var j_where html_quote>. Nothing has been changed yet.</p>
 				<dtml-else>
 					<div class="alert alert-info">There is nothing to change on <dtml-var j_where html_quote>.</div>
 				</dtml-if>
+			<dtml-elif j_roles>
+				<h3>Local roles on <dtml-var j_where html_quote></h3>
 			<dtml-else>
 				<h3>From <dtml-var j_from html_quote> to <dtml-var j_where html_quote></h3>
 			</dtml-if>
@@ -83,7 +89,7 @@
 				</dtml-unless>
 			</dtml-if>
 			<dtml-if j_skipped>
-				<h4>Not copied</h4>
+				<h4><dtml-if j_roles>Not changed<dtml-else>Not copied</dtml-if></h4>
 				<ul>
 					<dtml-in j_skipped mapping>
 						<li>
@@ -114,6 +120,9 @@
 					</form>
 				</dtml-if>
 			</dtml-if>
+			<dtml-in j_advice mapping>
+				<div class="alert alert-warning"><dtml-var n_text html_quote></div>
+			</dtml-in>
 			<dtml-if j_any>
 				<table class="table table-sm">
 					<thead>
@@ -136,6 +145,9 @@
 									<dtml-var a_path html_quote>
 									<dtml-if a_inside>
 										<small class="text-muted">with <dtml-var a_inside html_quote> objects inside it</small>
+									</dtml-if>
+									<dtml-if a_note>
+										<br><small><dtml-var a_note html_quote></small>
 									</dtml-if>
 								</td>
 								<td><dtml-var a_type html_quote></td>
@@ -164,7 +176,7 @@
 						<dtml-if j_approval>
 							<div class="alert alert-info">The changes wait on <dtml-var j_where html_quote> until someone approves them there.</div>
 						</dtml-if>
-						<p class="form-help">What is replaced or deleted is kept as a backup on <dtml-var j_where html_quote>, and can be restored there in the History tab.</p>
+						<p class="form-help"><dtml-if j_roles>The present local roles are kept, and can be given back<dtml-else>What is replaced or deleted is kept as a backup on <dtml-var j_where html_quote>, and can be restored</dtml-if> there in the History tab.</p>
 						<input class="btn btn-primary" type="submit" value="Make these changes on <dtml-var j_where html_quote>">
 					</form>
 				</dtml-if>

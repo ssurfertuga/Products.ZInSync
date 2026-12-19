@@ -1,7 +1,7 @@
 """Complete copies: an object exactly as Zope stores it, like an export in the ZMI (DESIGN.md, section 4.7).
 
 For types without a handler, and for backups of what a handler doesn't copy. Stored records are Python pickles. Here they are read by a reader of our own,
-that only finds classes of stored objects and a few harmless types. It lowers the risk, but a server that sends complete copies must be trusted.
+that only finds classes of stored objects and a few harmless types, doesn't call constructors and changes nothing but the copy. It lowers the risk, but a server that sends complete copies must be trusted.
 
 Format: for each record its kind ("P" record or "B" file), the id (8 bytes), the length (8 bytes) and the data.
 """
@@ -14,6 +14,7 @@ import io
 import pickle
 import sys
 import tempfile
+import types
 import uuid
 from collections import OrderedDict
 from collections import defaultdict
@@ -26,7 +27,6 @@ from Acquisition import aq_parent
 from DateTime import DateTime
 from DocumentTemplate.DT_String import String
 from persistent import Persistent
-from Products.PythonScripts.PythonScript import PythonScript
 from ZODB.blob import Blob
 from ZODB.broken import Broken
 from ZODB.serialize import referencesf
@@ -44,6 +44,7 @@ HARMLESS = {type_name(cls): cls for cls in (
 	datetime.datetime, datetime.date, datetime.time, datetime.timedelta, datetime.timezone, decimal.Decimal, uuid.UUID,
 	OrderedDict, defaultdict, deque, set, frozenset, bytearray, complex, object, list, dict, tuple, int, float, str, bytes, DateTime,
 )}
+HARMLESS_TYPES = frozenset(HARMLESS.values())
 FUNCTIONS = {
 	"copyreg._reconstructor": copyreg._reconstructor, "copyreg.__newobj__": copyreg.__newobj__, "_codecs.encode": _codecs.encode,
 	"zope.interface.declarations.Provides": declarations.Provides, "zope.interface.declarations.implementedBy": declarations.implementedBy,
@@ -177,7 +178,9 @@ def _finder(packages):
 	return find
 
 
-class _Reader(pickle.Unpickler):
+class _Links:
+	"""For both readers: classes come from find, and links to other records from objects."""
+
 	def __init__(self, stream, find, objects):
 		super().__init__(stream)
 		self.find, self.objects = find, objects
@@ -192,8 +195,85 @@ class _Reader(pickle.Unpickler):
 		return self.objects[oid]
 
 
-def load(stream, cls):
-	"""The object written by dump(), as a new one that isn't stored yet. cls: the class it must have."""
+class _OwnReader(_Links, pickle.Unpickler):
+	"""For backups, which were made on this server."""
+
+
+NOT_CHANGED = (type, types.FunctionType, types.BuiltinFunctionType, types.ModuleType, declarations.Specification)          # shared by the whole Zope
+
+
+class _StrictReader(_Links, pickle._Unpickler):
+	"""For what another server sent. In a pickle every class can be called and changed once it is named, and the fast reader of Python can't be told not to.
+	This slower one, written in Python, makes objects without their constructors and changes only objects that came with the copy."""
+
+	dispatch = dict(pickle._Unpickler.dispatch)
+
+	def check_call(self, function, args):
+		if function in (bytes, bytearray) and any(isinstance(arg, int) for arg in args):
+			raise CannotCopy("it reserves memory")
+		if function is _codecs.encode and (len(args) != 2 or args[1] not in ("latin1", "latin-1")):
+			raise CannotCopy("it asks for an unknown encoding")
+		if function is copyreg._reconstructor and (len(args) != 3 or args[1] is not object and args[1] not in HARMLESS_TYPES or isinstance(args[2], int) and args[1] in (bytes, bytearray)):
+			raise CannotCopy("it makes an object in an unknown way")
+		if function is copyreg.__newobj__:
+			self.check_new(args[0], args[1:])
+		elif function not in HARMLESS_TYPES and not any(function is known for known in FUNCTIONS.values()) and not _reduces(function):
+			raise CannotCopy(f"it calls {getattr(function, '__name__', type(function).__name__)[:200]}, which a complete copy may not do")
+
+	def check_new(self, cls, args):
+		if not isinstance(cls, type):
+			raise CannotCopy("it makes an object of something that isn't a class")
+		if issubclass(cls, (bytes, bytearray)) and any(isinstance(arg, int) for arg in args):
+			raise CannotCopy("it reserves memory")
+
+	def load_reduce(self):
+		self.check_call(self.stack[-2], self.stack[-1])
+		super().load_reduce()
+	dispatch[pickle.REDUCE[0]] = load_reduce
+
+	def load_newobj(self):
+		self.check_new(self.stack[-2], self.stack[-1])
+		super().load_newobj()
+	dispatch[pickle.NEWOBJ[0]] = load_newobj
+
+	def load_newobj_ex(self):
+		self.check_new(self.stack[-3], self.stack[-2])
+		super().load_newobj_ex()
+	dispatch[pickle.NEWOBJ_EX[0]] = load_newobj_ex
+
+	def _instantiate(self, cls, args):
+		"""For the codes INST and OBJ, of very old records."""
+		self.check_new(cls, args)
+		if args:
+			self.check_call(cls, args)
+			self.append(cls(*args))
+		else:
+			self.append(cls.__new__(cls))
+
+	def load_build(self):
+		if isinstance(self.stack[-2], NOT_CHANGED) or self.stack[-2] is getattr(sys.modules.get("Missing"), "V", self):          # comes with ZCatalog, if that is installed
+			raise CannotCopy("it changes something that belongs to the whole Zope")
+		super().load_build()
+	dispatch[pickle.BUILD[0]] = load_build
+
+
+def _reduces(cls):
+	"""A class with its own way of being stored, which may need its constructor. Never one of stored objects: those are records of their own."""
+	return isinstance(cls, type) and not issubclass(cls, Persistent) and (cls.__reduce__ is not object.__reduce__ or cls.__reduce_ex__ is not object.__reduce_ex__)
+
+
+def _refuse_users(objects):
+	"""A folder can hold a user folder without listing it, and Zope would ask it for logins."""
+	for obj in objects:
+		inside = getattr(obj, "__dict__", {})
+		if getattr(type(obj), "isAUserFolder", 0) or inside.get("isAUserFolder") or "acl_users" in inside or "__allow_groups__" in inside:
+			raise CannotCopy("it holds users, which belong to one server")
+		if type_name(type(obj)).startswith(NEVER):
+			raise CannotCopy("it holds a ZInSync object, which belongs to one server")
+
+
+def load(stream, cls, backup=False):
+	"""The object written by dump(), as a new one that isn't stored yet. cls: the class it must have. backup: made on this server."""
 	records, files, first = {}, {}, None
 	stream.seek(0)
 	while True:
@@ -213,7 +293,7 @@ def load(stream, cls):
 	find = _finder(packages)
 	try:
 		for oid, data in records.items():
-			reader = _Reader(io.BytesIO(data), find, {})
+			reader = (_OwnReader if backup else _StrictReader)(io.BytesIO(data), find, {})
 			meta = reader.load()
 			args = ()
 			if isinstance(meta, tuple):
@@ -241,7 +321,10 @@ def load(stream, cls):
 		raise
 	except Exception as exc:
 		raise CannotCopy(f"the complete copy can't be read ({type(exc).__name__})") from None
+	if not backup:
+		_refuse_users(objects.values())
+	scripts = getattr(sys.modules.get("Products.PythonScripts.PythonScript"), "PythonScript", ())          # not every Zope has them
 	for obj in objects.values():
-		if isinstance(obj, PythonScript):
+		if isinstance(obj, scripts):
 			obj._makeFunction()          # compiled here, never as received
 	return objects[first]

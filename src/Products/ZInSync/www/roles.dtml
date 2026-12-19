@@ -1,0 +1,58 @@
+<dtml-var manage_page_header>
+<dtml-var manage_tabs>
+
+<dtml-comment>All values of the page are in one mapping: names of the site's own objects can't replace them.</dtml-comment>
+<dtml-with zinsync_page mapping>
+	<main class="container-fluid">
+		<dtml-if page_message>
+			<div class="alert alert-success" role="status"><dtml-var page_message html_quote></div>
+		</dtml-if>
+		<dtml-if page_error>
+			<div class="alert alert-danger" role="alert"><dtml-var page_error html_quote></div>
+		</dtml-if>
+		<h3>Local roles on <dtml-var where_title html_quote></h3>
+		<dtml-if rows>
+			<p>
+				These are the local roles of the selected objects and of everything in them. Tick those to remove. The role <em>Owner</em> is ticked already: Zope gives it to whoever adds an object.
+				You see a preview first.
+			</p>
+			<form action="<dtml-var here_url html_quote>/manage_prepareRoles" method="post">
+				<input type="hidden" name="_authenticator" value="<dtml-var form_token html_quote>">
+				<input type="hidden" name="server" value="<dtml-var server html_quote>">
+				<input type="hidden" name="where" value="<dtml-var where html_quote>">
+				<table class="table table-sm table-hover">
+					<thead>
+						<tr>
+							<th scope="col">Remove</th>
+							<th scope="col">Object</th>
+							<th scope="col">Type</th>
+							<th scope="col">User</th>
+							<th scope="col">Role</th>
+						</tr>
+					</thead>
+					<tbody>
+						<dtml-in rows mapping>
+							<tr>
+								<td><input type="checkbox" name="roles:list" value="<dtml-var l_value html_quote>" aria-label="Remove <dtml-var l_role html_quote> of <dtml-var l_user html_quote> on <dtml-var l_path html_quote>"<dtml-if l_owner> checked</dtml-if>></td>
+								<td><dtml-var l_path html_quote></td>
+								<td><dtml-var l_type html_quote></td>
+								<td><dtml-var l_user html_quote></td>
+								<td><dtml-var l_role html_quote></td>
+							</tr>
+						</dtml-in>
+					</tbody>
+				</table>
+				<dtml-if more>
+					<p class="alert alert-info">There are more, which are not shown: select fewer objects to see all of them.</p>
+				</dtml-if>
+				<div class="alert alert-warning">A user who has rights on an object only through a local role loses them. Ownership itself, in the tab Ownership of the object, stays as it is.</div>
+				<input class="btn btn-primary" type="submit" value="Preview&#8230;">
+			</form>
+		<dtml-else>
+			<div class="alert alert-info">The selected objects have no local roles on <dtml-var where_title html_quote>.</div>
+		</dtml-if>
+		<p class="mt-3"><a href="<dtml-var back html_quote>">Compare again</a></p>
+	</main>
+</dtml-with>
+
+<dtml-var manage_page_footer>

@@ -52,6 +52,26 @@ class Scripting:
 		paths = [paths] if isinstance(paths, str) else list(paths)
 		return self._plan_of(self.start_transfer(self._named_peer(server), direction, paths, mode, [complete] if isinstance(complete, str) else list(complete)))
 
+	security.declareProtected(permissions.TRANSFER, "plan_roles")
+
+	def plan_roles(self, paths, server="", roles=("Owner",), users=()):
+		# what taking away local roles from these objects, and everything in them, would change; changes nothing
+		# server: empty for this one. users: only theirs; empty: of every user
+		self._upgrade()
+		paths, roles, users = ([given] if isinstance(given, str) else list(given) for given in (paths, roles, users))
+		peer = self._named_peer(server) if server else None
+		rows, complete = self.roles_on(peer, paths)
+		if not complete:
+			raise TransferError("too many objects with local roles: choose a folder further down")
+		changes = {}
+		for row in rows:
+			wanted = {user: kept for user, names in row["roles"].items() if (not users or user in users) and (kept := [n for n in names if n in roles])}
+			if wanted:
+				changes[row["path"]] = wanted
+		if not changes:
+			raise TransferError("none of these objects has such a local role")
+		return self._plan_of(self.start_roles(peer, changes))
+
 	security.declareProtected(permissions.TRANSFER, "plan_undo")
 
 	def plan_undo(self, entry):
@@ -63,7 +83,7 @@ class Scripting:
 
 	def run(self, plan, delete=False, overwrite=False):
 		# make the changes of a plan; TransferError unless they are made, or wait for approval
-		job = self._job(plan["id"] if isinstance(plan, dict) else plan, jobs.PUSH, jobs.PULL, jobs.RESTORE)
+		job = self._job(plan["id"] if isinstance(plan, dict) else plan, *jobs.STARTED_HERE)
 		details = self._plan_of(job)
 		if details["deletes"] and not delete:
 			raise TransferError("this plan deletes objects: call run with delete=True")

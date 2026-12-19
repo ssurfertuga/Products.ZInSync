@@ -23,7 +23,7 @@ for name in ("ZInSync", "PythonScripts", "PageTemplates", "ZSQLMethods", "BTreeF
 USER = ZopeTestCase.user_name
 AUTH = f"{USER}:{ZopeTestCase.user_password}"
 HOSTILE = ("<script>alert(1)</script>", '"><img src=x onerror=alert(1)>', "</textarea><b>broken</b>", '" onmouseover="alert(1)')
-PAGES = ("manage_compare", "manage_differences", "manage_servers", "manage_server?server=other", "manage_settings", "manage_handlers", "manage_about")
+PAGES = ("manage_overview", "manage_compare", "manage_differences", "manage_servers", "manage_server?server=other", "manage_settings", "manage_handlers", "manage_about")
 
 
 def setUpModule():
@@ -149,7 +149,7 @@ class Forms(Base):
 		for form in ("manage_editServer", "manage_newCode", "manage_enterCode"):
 			answer = self.post(form, token=False, basic="helper:helper-password", _authenticator=token, server="other", title="Other", address="", enabled="1",
 				may_read="1", may_write="1", user=USER, pairing_code=signing.to_code(b"n" * 32))
-			self.assertIn(b"roles here that you don", answer.getBody(), form)
+			self.assertIn(b"only your own account", answer.getBody(), form)
 		self.assertEqual((peer.may_write, peer.key, peer.next_key), (False, before, None))
 
 	def test_scripts(self):

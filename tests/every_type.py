@@ -2,6 +2,7 @@
 
 Not part of the usual tests: run it with the interpreter of a Zope that has many products: INTERPRETER tests/every_type.py"""
 
+import importlib
 import os
 import sys
 import tempfile
@@ -21,6 +22,25 @@ from Products.ZInSync import transfer  # noqa: E402
 from Products.ZInSync import whole  # noqa: E402
 
 LIMIT = 100 << 20
+
+
+def filled_catalog(folder):
+	import test_catalogs
+	test_catalogs.entries(test_catalogs.fill(folder), folder.aq_parent.aq_parent)
+
+
+def plugin(module, name=None):
+	"""A plugin of Pluggable Auth outside its user folder, where it may be copied."""
+	def add(folder):
+		cls = getattr(importlib.import_module(f"Products.PluggableAuthService.plugins.{module}"), name or module)
+		try:
+			made = cls("plugin", "Plugin")
+		except TypeError:
+			made = cls("plugin")
+		folder._setObject("plugin", made)
+	return add
+
+
 ADD = {
 	"Site Error Log": lambda f: f.manage_addProduct["SiteErrorLog"].manage_addErrorLog(),
 	"Virtual Host Monster": lambda f: f.manage_addProduct["SiteAccess"].manage_addVirtualHostMonster("vhm"),
@@ -28,12 +48,16 @@ ADD = {
 	"Session Data Manager": lambda f: f.manage_addProduct["Sessions"].constructSessionDataManager("session_data_manager", path="/temp_folder/session_data"),
 	"RAM Cache Manager": lambda f: f.manage_addProduct["StandardCacheManagers"].manage_addRAMCacheManager("ram"),
 	"Accelerated HTTP Cache Manager": lambda f: f.manage_addProduct["StandardCacheManagers"].manage_addAcceleratedHTTPCacheManager("accelerated"),
-	"ZCatalog": lambda f: f.manage_addProduct["ZCatalog"].manage_addZCatalog("catalog", "C"),
+	"ZCatalog": filled_catalog,          # every index type, a lexicon and entries
 	"Local File System": lambda f: f.manage_addProduct["LocalFS"].manage_addLocalFS("localfs", "", tempfile.mkdtemp()),
 	"Site Report": lambda f: f.manage_addProduct["SiteReport"].manage_addSiteReport("report"),
 	"Social Publisher": lambda f: f.manage_addProduct["SocialPublisher"].manage_addSocialPublisher("social"),
 	"Transient Object Container": lambda f: f.manage_addProduct["Transience"].constructTransientObjectContainer("transient"),
 	"Temporary Folder": lambda f: f.manage_addProduct["TemporaryFolder"].constructTemporaryFolder("temporary"),
+	**{f"plugin {name}": plugin(name) for name in (
+		"ZODBUserManager", "ZODBRoleManager", "ZODBGroupManager", "HTTPBasicAuthHelper", "CookieAuthHelper", "InlineAuthHelper", "DomainAuthHelper", "SessionAuthHelper", "LocalRolePlugin",
+		"DelegatingMultiPlugin", "SearchPrincipalsPlugin", "RecursiveGroupsPlugin", "DynamicGroupsPlugin", "ChallengeProtocolChooser", "RequestTypeSniffer", "ScriptablePlugin",
+	)},
 }
 
 
@@ -124,7 +148,7 @@ class Every(ZopeTestCase.ZopeTestCase):
 
 if __name__ == "__main__":
 	import unittest
-	for product in ("ZInSync", "SiteErrorLog", "SiteAccess", "Sessions", "StandardCacheManagers", "ZCatalog", "PluginIndexes", "LocalFS", "SiteReport", "SocialPublisher", "Transience", "TemporaryFolder", "ZODBMountPoint",
+	for product in ("ZInSync", "SiteErrorLog", "SiteAccess", "Sessions", "StandardCacheManagers", "ZCatalog", "PluginIndexes", "ZCTextIndex", "LocalFS", "SiteReport", "SocialPublisher", "Transience", "TemporaryFolder", "ZODBMountPoint",
 			"PluggableAuthService", "GenericSetup", "PythonScripts", "PageTemplates", "ZSQLMethods", "ExternalMethod", "MailHost", "OFSP", "SQLAlchemyDA", "ZMySQLDA"):
 		ZopeTestCase.installProduct(product, quiet=1)
 	unittest.main(argv=["x"])

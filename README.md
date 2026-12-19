@@ -21,7 +21,7 @@ Zope 6 and Python 3.10 or later on each server. Tested with Zope 6.0 and 6.4 on 
 4. On the second server, tab *Servers*: add the first one and enter the code.
 5. On each server, open the other one's page, tick what it may do here and name a Zope user. The other server then sees and changes what
    this user may, and nothing more.
-6. *Compare* shows the differences. Select objects and choose the direction: a preview shows every change before anything happens.
+6. *Overview* shows the servers and the last transfers. *Compare* shows the differences. Select objects and choose the direction: a preview shows every change before anything happens.
 7. *History*, on the server that was changed, can undo a transfer: press *Undo…* in its row.
 
 A server that can't be reached from the other one (behind a firewall, for example) is added without an address. It can still start comparisons itself.
@@ -29,13 +29,13 @@ A server that can't be reached from the other one (behind a firewall, for exampl
 ## What "same" means
 
 Type, content, properties, permission settings, proxy roles and the order of ordered folders. Dates are shown, never used to
-decide. Local roles are shown as a note. Ownership, WebDAV locks and compiled code are ignored.
+decide. Local roles are shown as a note, and can be removed on either side. Ownership, WebDAV locks and compiled code are ignored.
 
 When two objects have once been seen equal, ZInSync can later say which side changed. It remembers this in its own object,
 which is the only thing a comparison writes.
 
-Supported: Folder, Folder (Ordered), BTreeFolder2, DTML Method, DTML Document, Script (Python), Page Template, File, Image, Z SQL Method and
-External Method (the object, not its file on disk). User folders are never compared; database connections, mail hosts and other ZInSync objects only if both
+Supported: Folder, Folder (Ordered), BTreeFolder2, DTML Method, DTML Document, Script (Python), Page Template, File, Image, Z SQL Method,
+External Method (the object, not its file on disk) and ZCatalog (indexes, columns and settings, not the entries). User folders, also those of Pluggable Auth, and Temporary Folders are never compared; database connections, mail hosts and other ZInSync objects only if both
 administrators allow it.
 
 ## Objects of other products
@@ -53,10 +53,15 @@ What stays impossible: types whose product is not on both servers, data a produc
 
 - All or nothing: a transfer is one transaction. If anything fails, or someone edited the destination meanwhile, nothing is changed.
 - Folders are updated; objects that exist only at the destination stay, unless you choose *Make it equal*.
-- Owner and local roles stay those of the destination.
+- Owner and local roles stay those of the destination. A new object gets the local role *Owner* there only if the original has an *Owner*.
 - Deletions, and overwriting edits made at the destination, need an extra confirmation.
 - The receiving server can limit where and which types may be changed, and can hold every transfer until someone there approves it.
 - Scripts and templates are copied with their proxy roles and permission settings, if the account used there may set them.
+
+## Removing local roles
+
+Zope gives the local role *Owner* to whoever adds an object, and it stays when the object moves to another server. In *Compare*, select objects and press *Remove local roles*, for this server or the other
+one. Local roles are never copied between servers, because the same name can be another person there.
 
 ## Security
 
@@ -66,6 +71,7 @@ What stays impossible: types whose product is not on both servers, data a produc
 - Complete copies are the exception: they are pickles. They are off until you allow them for a server (to fetch one, on both servers), need a Manager on both sides, and are read with a short list of
   allowed classes. Still, allow them only for a server you trust completely.
 - A server that may change objects can send scripts and templates, which are code. Allow that only for servers you trust.
+- Fetching is the same the other way round: what you fetch arrives with your rights, code included. The preview names the objects, not their content: look at *Differences* first, and fetch only from servers you trust.
 - A read-only server may still guess weak passwords in what it compares: fingerprints of equal content are equal. Let only servers you trust read.
 - If a front-end server asks for a login, let requests to `…/<ZInSync id>/rpc` through: ZInSync checks them itself.
 - An export (`.zexp`) of a ZInSync object contains its keys.

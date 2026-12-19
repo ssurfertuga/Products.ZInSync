@@ -29,6 +29,7 @@ class Peer(Persistent):
 	user_folder = ""
 	user_id = ""
 	last_seen = 0
+	last_comparison = None       # (time, path, ((status, number of objects), ...)) of the last one started here
 
 	def __init__(self, id, title, address, key):
 		self.id = id

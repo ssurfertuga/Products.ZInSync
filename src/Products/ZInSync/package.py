@@ -63,7 +63,8 @@ class Writer:
 
 
 def read(stream):
-	"""(record, Window on its data) for each object."""
+	"""(record, Window on its data) for each object. No object comes twice: what is shown for approval must be what is used."""
+	seen = set()
 	stream.seek(0)
 	if stream.read(len(MAGIC)) != MAGIC:
 		raise CannotCopy("this is not a ZInSync package")
@@ -88,6 +89,9 @@ def read(stream):
 				raise ValueError
 		except (ValueError, KeyError, TypeError, RecursionError):
 			raise CannotCopy("the package is damaged") from None
+		if record["path"] in seen:
+			raise CannotCopy("the package contains an object twice")
+		seen.add(record["path"])
 		position += 8 + length
 		yield record, Window(stream, position, size)
 		position += size

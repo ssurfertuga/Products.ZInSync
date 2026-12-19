@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "Products.ZInSync"
-version = "1.0.1"
+version = "1.1.0"
 description = "Zope product: compares folders between Zope servers by content and copies what you choose, with a preview before and an undo after. Works with objects of other products too: they bring a handler, or you make one in the ZMI without programming. Transfers are signed, limited by rights, and can wait for approval."
-readme = "README.md"
+dynamic = ["readme"]
 requires-python = ">=3.10"
 license = "ZPL-2.1"
 license-files = ["src/Products/ZInSync/LICENSE.txt", "src/Products/ZInSync/COPYRIGHT.txt"]
@@ -36,3 +36,6 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "Products.ZInSync" = ["www/*.dtml", "LICENSE.txt", "COPYRIGHT.txt"]
+
+[tool.setuptools.dynamic]
+readme = { file = ["README.md", "CHANGES.md"], content-type = "text/markdown" }

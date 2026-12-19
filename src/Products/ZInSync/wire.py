@@ -21,6 +21,7 @@ from persistent.mapping import PersistentMapping
 from ZODB.blob import Blob
 
 MAX_DEPTH = 60
+PROTECTION = re.compile(r".*__roles__|__ac_\w+|__allow_\w+|_proxy_roles|acl_users|_.*_Permission", re.DOTALL)          # attributes that tell Zope who may use an object
 MAX_BLOB = 16 * 1024 * 1024
 TREE = re.compile(r"BTrees\.([A-Z]{2})BTree\.\1(BTree|TreeSet|Set|Bucket)")
 
@@ -248,6 +249,8 @@ class _Decoder:
 		state = self.decode(state)
 		if state is None:
 			return value
+		if isinstance(state, dict) and any(isinstance(key, str) and PROTECTION.fullmatch(key) for key in state):
+			raise CannotCopy(f"an inner object of the type {name} has permission settings, which can't be copied")
 		if hasattr(value, "__setstate__"):
 			value.__setstate__(state)
 		elif isinstance(state, dict):

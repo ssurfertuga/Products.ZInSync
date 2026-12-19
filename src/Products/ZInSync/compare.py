@@ -100,6 +100,12 @@ def entry_of(obj, parts, connections=False):
 		content, exact = handlers.describe(obj)
 		entry["fingerprint"] = handlers.object_fingerprint(obj, content)
 		entry["exact"] = exact
+		handler = handlers.handler_for(obj)
+		if not exact and handler.partly(obj):
+			entry["why"] = handler.partly(obj)
+		missing = handler.left_out(obj)
+		if missing:
+			entry["left_out"] = ", ".join(missing)
 	except CannotCompare as exc:
 		entry["problem"] = str(exc)
 	if entry["folder"] and handlers.handler_for(obj).ordered(obj):
@@ -179,6 +185,9 @@ def status_of(here, there, baseline=None):
 		return UNKNOWN, "the two servers have different handlers for this type: send yours in the Handlers tab, or install the same version of its product on both"
 	if baseline is not None and not handlers.same_method(baseline, here["fingerprint"]):
 		baseline = None             # seen equal before the handler was changed
+	missing = sorted({*filter(None, here.get("left_out", "").split(", ")), *filter(None, there.get("left_out", "").split(", "))})
+	if missing:
+		notes.append(f"not compared, because it can't be copied: {', '.join(missing)}")
 	equal = here["fingerprint"] == there["fingerprint"]
 	reordered = _order_differs(here, there)
 	if reordered:
@@ -187,7 +196,7 @@ def status_of(here, there, baseline=None):
 	if equal:
 		return (DIFFERENT if reordered else SAME), note
 	if not (here.get("exact") and there.get("exact")):
-		return UNKNOWN, "not equal. There is no handler for this type: make one in the Handlers tab"
+		return UNKNOWN, "not equal. " + (here.get("why") or there.get("why") or "There is no handler for this type: make one in the Handlers tab")
 	if baseline is None:
 		return DIFFERENT, note
 	if here["fingerprint"] == baseline:

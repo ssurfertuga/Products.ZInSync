@@ -14,6 +14,7 @@ from Products.ZInSync import client
 from Products.ZInSync import described
 from Products.ZInSync import handlers
 from Products.ZInSync import permissions
+from Products.ZInSync.transfer import NoBaseFolder
 
 MAX_OFFERS = 200
 WORDS = {described.ALWAYS: "Always copy", described.NEW: "Only when the object is new", described.NEVER: "Never copy"}
@@ -58,7 +59,7 @@ class HandlerPages:
 				counts["same"] += 1
 				self._offers.pop(number, None)
 				continue
-			if number not in self._offers and len(self._offers) >= MAX_OFFERS:
+			if number not in self._offers and sum(1 for n in self._offers if n.startswith(f"{peer.id} ")) >= MAX_OFFERS:
 				raise ValueError("too many handlers are waiting there: look at those first")
 			self._offers[number] = {"server": peer.title, "time": time.time(), "handler": offered}
 			counts["new"] += 1
@@ -80,7 +81,10 @@ class HandlerPages:
 	@handlers.in_context
 	def _handlers(self, REQUEST, page_message="", page_error=""):
 		self._upgrade()
-		found, complete = described.survey(self.base(), int(self.max_objects), bool(self.connections))
+		try:
+			found, complete = described.survey(self.base(), int(self.max_objects), bool(self.connections))
+		except NoBaseFolder as exc:
+			found, complete, page_error = [], True, self._say(exc)
 		seen = {row["class"] for row in found}
 		found += [{"class": name, "type": saved["type"] or name, "count": 0, "example": ""} for name, saved in self._own_handlers.items() if name not in seen]
 		rows = [self._handler_row(row) for row in found]
